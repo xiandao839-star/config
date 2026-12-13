@@ -51,6 +51,34 @@ BEAST_HEAD_POS = "1"
 BEAST_SMOOTH_VALUE = "3.500000"
 BEAST_SPEED_VALUE = "25.000000"
 
+BALANCED_TIMING_KEYS: frozenset[str] = frozenset(
+    {
+        "蓝顶时机修正",
+        "嫖刀时机修正",
+        "敌人延迟",
+        "额外时间",
+        "额外时间_闪避",
+    }
+)
+BALANCED_MELEE_RANGE_KEYS: frozenset[tuple[str, str]] = frozenset(
+    {
+        ("多人模式", "检测范围"),
+        ("盲区指针", "检测距离"),
+        ("预警提示", "警告距离"),
+        ("追击", "最大追击距离"),
+    }
+)
+BALANCED_PRESERVED_SECTIONS: frozenset[str] = frozenset({"自瞄", "Activator"})
+BALANCED_MIN_CHARGE_SEC = "0.720000"
+BALANCED_MAX_CHARGE_SEC = "1.320000"
+BALANCED_CCA_DELAY_SEC = "0.020000"
+BALANCED_DELAY_SCALE = 0.65
+BALANCED_PARRY_ANGLE = "165.000000"
+BALANCED_ANGLE_MIN = 165.0
+BALANCED_ANGLE_CAP = 180.0
+BALANCED_RESERVE_STAMINA = "0.250000"
+BALANCED_RANGE_MULT = 1.10
+
 
 @dataclass(frozen=True)
 class BinaryPresetParams:
@@ -270,6 +298,32 @@ class BinaryTable:
                 windows_adjusted += 1
 
         return ranges_updated, angles_updated, delays_zeroed, windows_adjusted
+
+    def apply_balanced_combat(self) -> tuple[int, int, int]:
+        ranges_updated = 0
+        angles_clamped = 0
+        delays_scaled = 0
+        for rec in self.records:
+            r_slot = rec.get_raw_slot(self.schema.range_index)
+            if rec.is_valid_positive_float(r_slot):
+                orig_r = rec.get_float(self.schema.range_index)
+                rec.set_float(self.schema.range_index, orig_r * BALANCED_RANGE_MULT)
+                ranges_updated += 1
+
+            orig_ang = rec.get_float(self.schema.angle_index)
+            if orig_ang <= BALANCED_ANGLE_CAP:
+                clamped_ang = max(orig_ang, BALANCED_ANGLE_MIN)
+                rec.set_float(self.schema.angle_index, clamped_ang)
+                if clamped_ang != orig_ang:
+                    angles_clamped += 1
+
+            d_slot = rec.get_raw_slot(self.schema.delay_index)
+            if rec.is_valid_positive_float(d_slot):
+                orig_d = rec.get_float(self.schema.delay_index)
+                rec.set_float(self.schema.delay_index, orig_d * BALANCED_DELAY_SCALE)
+                delays_scaled += 1
+
+        return ranges_updated, angles_clamped, delays_scaled
 
 
 @dataclass
@@ -503,6 +557,57 @@ class ConfigDocument:
             cur_len = len(self.to_gb_bytes())
             if cur_len < self.decoded_len:
                 self.trailing_newlines += self.decoded_len - cur_len
+        return stats
+
+    def apply_balanced_combat(self) -> dict[str, int]:
+        stats = {
+            "charge_bounds": 0,
+            "cca_delay": 0,
+            "delays_scaled": 0,
+            "angles": 0,
+            "stamina": 0,
+            "probs": 0,
+            "ranges": 0,
+            "preserved_aim": 0,
+        }
+        for entry in self.entries:
+            if entry.key is None or entry.value is None:
+                continue
+            sec = entry.section
+            key = entry.key
+
+            if sec.isdigit() or sec in BALANCED_PRESERVED_SECTIONS:
+                stats["preserved_aim"] += 1
+                continue
+
+            if sec == "博弈" and key == "最小蓄力时间":
+                entry.value = BALANCED_MIN_CHARGE_SEC
+                stats["charge_bounds"] += 1
+            elif sec == "博弈" and key == "最大蓄力时间":
+                entry.value = BALANCED_MAX_CHARGE_SEC
+                stats["charge_bounds"] += 1
+            elif sec == "博弈" and key == "CCA延迟":
+                entry.value = BALANCED_CCA_DELAY_SEC
+                stats["cca_delay"] += 1
+            elif key in BALANCED_TIMING_KEYS:
+                val = float(entry.value)
+                entry.value = f"{val * BALANCED_DELAY_SCALE:.6f}"
+                stats["delays_scaled"] += 1
+            elif self.is_parry_angle_key(sec, key):
+                entry.value = BALANCED_PARRY_ANGLE
+                stats["angles"] += 1
+            elif sec == "追击状态" and key == "保留精力":
+                entry.value = BALANCED_RESERVE_STAMINA
+                stats["stamina"] += 1
+            elif self.is_probability_key(key):
+                entry.value = "1.000000"
+                stats["probs"] += 1
+            elif (sec, key) in BALANCED_MELEE_RANGE_KEYS:
+                val = float(entry.value)
+                entry.value = f"{val * BALANCED_RANGE_MULT:.6f}"
+                if val != 0.0:
+                    stats["ranges"] += 1
+
         return stats
 
 
@@ -992,6 +1097,179 @@ def verify_beast_ranged_outputs(input_dir: Path, output_dir: Path) -> None:
     verify_style_preserved(input_dir, output_dir)
 
 
+def verify_balanced_combat_outputs(input_dir: Path, output_dir: Path) -> None:
+    in_cfg_path = input_dir / "config.cfg"
+    out_cfg_path = output_dir / "config.cfg"
+    if not out_cfg_path.is_file():
+        raise FileNotFoundError(f"Missing tuned file: {out_cfg_path}")
+
+    in_cfg_raw = in_cfg_path.read_bytes()
+    out_cfg_raw = out_cfg_path.read_bytes()
+    in_cfg = ConfigDocument.parse(in_cfg_raw)
+    out_cfg = ConfigDocument.parse(out_cfg_raw)
+
+    expected_cfg = ConfigDocument.parse(in_cfg_raw)
+    expected_cfg.apply_balanced_combat()
+    expected_cfg_raw = expected_cfg.serialize()
+    if out_cfg_raw != expected_cfg_raw:
+        raise AssertionError(
+            f"config.cfg balanced-combat mismatch: {len(out_cfg_raw)} bytes != expected {len(expected_cfg_raw)} bytes"
+        )
+    if len(out_cfg_raw) != len(in_cfg_raw):
+        raise AssertionError(
+            f"config.cfg byte length mismatch: {len(out_cfg_raw)} != {len(in_cfg_raw)}"
+        )
+    if len(in_cfg.entries) != len(out_cfg.entries):
+        raise AssertionError(
+            f"config.cfg line count changed: {len(in_cfg.entries)} -> {len(out_cfg.entries)}"
+        )
+
+    checked = {"preserved_aim": 0, "delays": 0, "angles": 0, "probs": 0, "ranges": 0}
+    for idx, (orig, tuned) in enumerate(zip(in_cfg.entries, out_cfg.entries), 1):
+        if orig.section != tuned.section or orig.key != tuned.key:
+            raise AssertionError(f"config.cfg line {idx} key/section mismatch")
+        if orig.key is None:
+            if orig.raw_line != tuned.raw_line:
+                raise AssertionError(f"config.cfg line {idx} header mismatch")
+            continue
+        assert orig.value is not None and tuned.value is not None
+        sec = orig.section
+        key = orig.key
+
+        if sec.isdigit() or sec in BALANCED_PRESERVED_SECTIONS:
+            if orig.value != tuned.value:
+                raise AssertionError(
+                    f"config.cfg preserved section modified at [{sec}] {key}: {orig.value} -> {tuned.value}"
+                )
+            checked["preserved_aim"] += 1
+        elif sec == "博弈" and key == "最小蓄力时间":
+            assert tuned.value == BALANCED_MIN_CHARGE_SEC
+        elif sec == "博弈" and key == "最大蓄力时间":
+            assert tuned.value == BALANCED_MAX_CHARGE_SEC
+        elif sec == "博弈" and key == "CCA延迟":
+            assert tuned.value == BALANCED_CCA_DELAY_SEC
+            checked["delays"] += 1
+        elif key in BALANCED_TIMING_KEYS:
+            expected = f"{float(orig.value) * BALANCED_DELAY_SCALE:.6f}"
+            assert tuned.value == expected
+            checked["delays"] += 1
+        elif ConfigDocument.is_parry_angle_key(sec, key):
+            assert tuned.value == BALANCED_PARRY_ANGLE
+            checked["angles"] += 1
+        elif sec == "追击状态" and key == "保留精力":
+            assert tuned.value == BALANCED_RESERVE_STAMINA
+        elif ConfigDocument.is_probability_key(key):
+            assert tuned.value == "1.000000"
+            checked["probs"] += 1
+        elif (sec, key) in BALANCED_MELEE_RANGE_KEYS:
+            expected = f"{float(orig.value) * BALANCED_RANGE_MULT:.6f}"
+            assert tuned.value == expected
+            checked["ranges"] += 1
+        elif orig.value != tuned.value:
+            raise AssertionError(
+                f"config.cfg unexpected change at [{sec}] {key}: {orig.value} -> {tuned.value}"
+            )
+
+    print(
+        f"[PASS] balanced-combat config.cfg: {len(out_cfg_raw)} bytes (delta=0), "
+        f"preserved_aim={checked['preserved_aim']}, delays={checked['delays']}, "
+        f"angles={checked['angles']}, probs={checked['probs']}, ranges={checked['ranges']}"
+    )
+
+    for schema in BINARY_SCHEMAS:
+        in_path = input_dir / schema.filename
+        out_path = output_dir / schema.filename
+        if not out_path.is_file():
+            raise FileNotFoundError(f"Missing tuned file: {out_path}")
+
+        in_raw = in_path.read_bytes()
+        out_raw = out_path.read_bytes()
+        if len(in_raw) != len(out_raw):
+            raise AssertionError(
+                f"{schema.filename}: byte length mismatch {len(in_raw)} -> {len(out_raw)}"
+            )
+        if (len(out_raw) - 4) % schema.record_stride != 0:
+            raise AssertionError(f"{schema.filename}: alignment/stride check failed")
+
+        in_tbl = BinaryTable.parse(in_raw, schema)
+        out_tbl = BinaryTable.parse(out_raw, schema)
+        if in_tbl.count != out_tbl.count:
+            raise AssertionError(f"{schema.filename}: count mismatch {in_tbl.count} -> {out_tbl.count}")
+
+        num_slots = (schema.record_stride - schema.str_bytes) // 4
+        range_checked = 0
+        angle_clamped = 0
+        delay_scaled = 0
+        artifacts_preserved = 0
+
+        for idx, (orig_rec, tuned_rec) in enumerate(zip(in_tbl.records, out_tbl.records)):
+            if orig_rec.raw_name_buf != tuned_rec.raw_name_buf:
+                raise AssertionError(
+                    f"{schema.filename}[{idx}] UTF-16LE name buffer altered"
+                )
+            for slot in range(num_slots):
+                in_slot = orig_rec.get_raw_slot(slot)
+                out_slot = tuned_rec.get_raw_slot(slot)
+                if slot == schema.range_index:
+                    if BinaryRecord.is_valid_positive_float(in_slot):
+                        expected = float32_roundtrip(orig_rec.get_float(slot) * BALANCED_RANGE_MULT)
+                        actual = tuned_rec.get_float(slot)
+                        if not math.isclose(actual, expected, rel_tol=1e-6, abs_tol=1e-6):
+                            raise AssertionError(
+                                f"{schema.filename}[{idx}] range mismatch: {actual} != {expected}"
+                            )
+                        range_checked += 1
+                    elif in_slot != out_slot:
+                        raise AssertionError(
+                            f"{schema.filename}[{idx}] zero/sentinel range slot changed"
+                        )
+                elif slot == schema.angle_index:
+                    orig_ang = orig_rec.get_float(slot)
+                    expected_ang = (
+                        float32_roundtrip(max(orig_ang, BALANCED_ANGLE_MIN))
+                        if orig_ang <= BALANCED_ANGLE_CAP
+                        else orig_ang
+                    )
+                    actual_ang = tuned_rec.get_float(slot)
+                    if not math.isclose(actual_ang, expected_ang, rel_tol=1e-6, abs_tol=1e-6):
+                        raise AssertionError(
+                            f"{schema.filename}[{idx}] angle mismatch: {actual_ang} != {expected_ang}"
+                        )
+                    if expected_ang != orig_ang:
+                        angle_clamped += 1
+                elif slot == schema.delay_index:
+                    if BinaryRecord.is_valid_positive_float(in_slot):
+                        expected_d = float32_roundtrip(
+                            orig_rec.get_float(slot) * BALANCED_DELAY_SCALE
+                        )
+                        actual_d = tuned_rec.get_float(slot)
+                        if not math.isclose(actual_d, expected_d, rel_tol=1e-6, abs_tol=1e-6):
+                            raise AssertionError(
+                                f"{schema.filename}[{idx}] delayMs mismatch: {actual_d} != {expected_d}"
+                            )
+                        delay_scaled += 1
+                    else:
+                        if in_slot != out_slot:
+                            raise AssertionError(
+                                f"{schema.filename}[{idx}] zero/artifact delay slot altered"
+                            )
+                        if orig_rec.get_uint32(slot) != 0:
+                            artifacts_preserved += 1
+                else:
+                    if in_slot != out_slot:
+                        raise AssertionError(
+                            f"{schema.filename}[{idx}] preserved slot {slot} modified"
+                        )
+
+        print(
+            f"[PASS] balanced-combat {schema.filename}: {len(out_raw)} bytes, records={out_tbl.count}, "
+            f"ranges={range_checked}, angles_clamped={angle_clamped}, delays_scaled={delay_scaled}, "
+            f"artifacts_preserved={artifacts_preserved}"
+        )
+
+    verify_style_preserved(input_dir, output_dir)
+
+
 def generate_tuned_output(
     input_dir: Path,
     output_dir: Path,
@@ -1102,6 +1380,43 @@ def generate_beast_ranged_output(input_dir: Path, output_dir: Path) -> None:
     )
 
 
+def generate_balanced_combat_output(input_dir: Path, output_dir: Path) -> None:
+    output_dir.mkdir(parents=True, exist_ok=True)
+
+    cfg_raw = (input_dir / "config.cfg").read_bytes()
+    cfg_doc = ConfigDocument.parse(cfg_raw)
+    stats = cfg_doc.apply_balanced_combat()
+    cfg_out = cfg_doc.serialize()
+    (output_dir / "config.cfg").write_bytes(cfg_out)
+    print(
+        f"[WRITE] {output_dir / 'config.cfg'} (balanced-combat): {len(cfg_out)} bytes "
+        f"(preserved_aim={stats['preserved_aim']}, delays_scaled={stats['delays_scaled']}, "
+        f"cca_delay={stats['cca_delay']}, angles={stats['angles']}, probs={stats['probs']}, "
+        f"ranges={stats['ranges']})"
+    )
+
+    for schema in BINARY_SCHEMAS:
+        raw = (input_dir / schema.filename).read_bytes()
+        table = BinaryTable.parse(raw, schema)
+        br_cnt, ba_cnt, bd_cnt = table.apply_balanced_combat()
+        out_bytes = table.serialize()
+        (output_dir / schema.filename).write_bytes(out_bytes)
+        print(
+            f"[WRITE] {output_dir / schema.filename} (balanced-combat): {len(out_bytes)} bytes "
+            f"(records={table.count}, ranges={br_cnt}, angles_clamped={ba_cnt}, "
+            f"delays_scaled={bd_cnt})"
+        )
+
+    style_raw = (input_dir / "Style.bin").read_bytes()
+    style_tbl = StyleTable.parse(style_raw)
+    style_out = style_tbl.serialize()
+    (output_dir / "Style.bin").write_bytes(style_out)
+    print(
+        f"[WRITE] {output_dir / 'Style.bin'} (balanced-combat): {len(style_out)} bytes "
+        f"(rgba_vectors={len(style_tbl.colors)}, preserved=True)"
+    )
+
+
 def detect_preset_mode(input_dir: Path, output_dir: Path) -> str:
     in_cfg_path = input_dir / "config.cfg"
     out_cfg_path = output_dir / "config.cfg"
@@ -1110,6 +1425,11 @@ def detect_preset_mode(input_dir: Path, output_dir: Path) -> str:
 
     in_cfg_raw = in_cfg_path.read_bytes()
     out_cfg_raw = out_cfg_path.read_bytes()
+
+    balanced_cfg = ConfigDocument.parse(in_cfg_raw)
+    balanced_cfg.apply_balanced_combat()
+    if out_cfg_raw == balanced_cfg.serialize():
+        return "balanced-combat"
 
     beast_cfg = ConfigDocument.parse(in_cfg_raw)
     beast_cfg.apply_beast_ranged(preserve_byte_length=True)
@@ -1172,6 +1492,14 @@ def build_arg_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--balanced-combat",
+        action="store_true",
+        help=(
+            "Apply balanced-combat preset: preserves aim sections untouched, tunes charge/CCA/timing "
+            "offsets (0.65x), clamps angles >= 165.0 (<= 180.0), scales melee ranges by 1.10x"
+        ),
+    )
+    parser.add_argument(
         "--verify",
         action="store_true",
         help="Verify lossless round-trip serialization and validate tuned_output/ structural integrity",
@@ -1184,10 +1512,11 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     explicit_scales = args.delay_scale is not None or args.range_mult is not None
-    if args.super_preset and args.beast_ranged:
-        parser.error("--super-preset and --beast-ranged are mutually exclusive")
-    if (args.super_preset or args.beast_ranged) and explicit_scales:
-        parser.error("--super-preset / --beast-ranged cannot be combined with --delay-scale or --range-mult")
+    preset_flags = sum([args.super_preset, args.beast_ranged, args.balanced_combat])
+    if preset_flags > 1:
+        parser.error("--super-preset, --beast-ranged, and --balanced-combat are mutually exclusive")
+    if preset_flags and explicit_scales:
+        parser.error("Preset flags cannot be combined with --delay-scale or --range-mult")
 
     delay_scale = 0.25 if args.delay_scale is None else args.delay_scale
     range_mult = 1.25 if args.range_mult is None else args.range_mult
@@ -1199,7 +1528,9 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.verify:
         verify_roundtrip(args.input_dir)
-        if args.beast_ranged:
+        if args.balanced_combat:
+            mode = "balanced-combat"
+        elif args.beast_ranged:
             mode = "beast-ranged"
         elif args.super_preset:
             mode = "super-preset"
@@ -1208,7 +1539,9 @@ def main(argv: list[str] | None = None) -> int:
         else:
             mode = detect_preset_mode(args.input_dir, args.output_dir)
 
-        if mode == "beast-ranged":
+        if mode == "balanced-combat":
+            verify_balanced_combat_outputs(input_dir=args.input_dir, output_dir=args.output_dir)
+        elif mode == "beast-ranged":
             verify_beast_ranged_outputs(input_dir=args.input_dir, output_dir=args.output_dir)
         elif mode == "super-preset":
             verify_super_preset_outputs(input_dir=args.input_dir, output_dir=args.output_dir)
@@ -1220,6 +1553,10 @@ def main(argv: list[str] | None = None) -> int:
                 range_mult=range_mult,
             )
         print("[OK] All schema integrity checks passed.")
+        return 0
+
+    if args.balanced_combat:
+        generate_balanced_combat_output(input_dir=args.input_dir, output_dir=args.output_dir)
         return 0
 
     if args.beast_ranged:
