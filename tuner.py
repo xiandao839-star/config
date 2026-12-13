@@ -164,6 +164,67 @@ MASTER_AIM_SMOOTH_VALUE = "3.500000"
 MASTER_AIM_SPEED_VALUE = "25.000000"
 MASTER_AIM_MAX_DISTANCE = 35.0
 
+CLEAN_PARRY_V2_TIMING_KEYS: frozenset[str] = frozenset(
+    {
+        "蓝顶时机修正",
+        "嫖刀时机修正",
+        "敌人延迟",
+        "额外时间",
+        "额外时间_闪避",
+    }
+)
+CLEAN_PARRY_V2_MELEE_RANGE_KEYS: frozenset[tuple[str, str]] = frozenset(
+    {
+        ("盲区指针", "检测距离"),
+        ("预警提示", "警告距离"),
+        ("追击", "最大追击距离"),
+    }
+)
+CLEAN_PARRY_V2_PRESERVED_SECTIONS: frozenset[str] = frozenset({"自瞄", "Activator"})
+CLEAN_PARRY_V2_MIN_CHARGE_SEC = "0.720000"
+CLEAN_PARRY_V2_MAX_CHARGE_SEC = "1.320000"
+CLEAN_PARRY_V2_CCA_DELAY_SEC = "0.015000"
+CLEAN_PARRY_V2_DELAY_SCALE = 0.65
+CLEAN_PARRY_V2_PARRY_ANGLE = "180.000000"
+CLEAN_PARRY_V2_ANGLE_TARGET = 180.0
+CLEAN_PARRY_V2_RESERVE_STAMINA = "0.250000"
+CLEAN_PARRY_V2_MULTI_RANGE = "6.500000"
+CLEAN_PARRY_V2_RANGE_MULT = 1.08
+
+PROMAX_VIP_TIMING_KEYS: frozenset[str] = frozenset(
+    {
+        "蓝顶时机修正",
+        "嫖刀时机修正",
+        "敌人延迟",
+        "额外时间",
+    }
+)
+PROMAX_VIP_MELEE_RANGE_KEYS: frozenset[tuple[str, str]] = frozenset(
+    {
+        ("盲区指针", "检测距离"),
+        ("预警提示", "警告距离"),
+        ("追击", "最大追击距离"),
+    }
+)
+PROMAX_VIP_PRESERVED_SECTIONS: frozenset[str] = frozenset({"自瞄", "Activator"})
+PROMAX_VIP_MIN_CHARGE_SEC = "0.680000"
+PROMAX_VIP_MAX_CHARGE_SEC = "1.320000"
+PROMAX_VIP_CCA_DELAY_SEC = "0.010000"
+PROMAX_VIP_DODGE_EXTRA_SEC = "0.005000"
+PROMAX_VIP_TIMING_SCALE = 0.50
+PROMAX_VIP_TIMING_FLOOR_SEC = 0.012
+PROMAX_VIP_PARRY_ANGLE = "180.000000"
+PROMAX_VIP_ANGLE_TARGET = 180.0
+PROMAX_VIP_RESERVE_STAMINA = "0.220000"
+PROMAX_VIP_MULTI_RANGE = "6.500000"
+PROMAX_VIP_RANGE_MULT = 1.12
+PROMAX_VIP_DELAY_SCALE = 0.50
+PROMAX_VIP_DELAY_FLOOR_MS = 12.0
+PROMAX_VIP_WS_THRESHOLD = 0.15
+PROMAX_VIP_WS_DELTA = 0.025
+PROMAX_VIP_WS_MIN = 0.05
+PROMAX_VIP_WE_DELTA = 0.045
+
 
 @dataclass(frozen=True)
 class BinaryPresetParams:
@@ -476,6 +537,78 @@ class BinaryTable:
                 delays_scaled += 1
 
         return zero_activated, ranges_scaled, angles_updated, delays_scaled
+
+    def apply_clean_parry_v2(self) -> tuple[int, int, int]:
+        ranges_updated = 0
+        angles_updated = 0
+        delays_scaled = 0
+        for rec in self.records:
+            r_slot = rec.get_raw_slot(self.schema.range_index)
+            if rec.is_valid_positive_float(r_slot):
+                orig_r = rec.get_float(self.schema.range_index)
+                rec.set_float(
+                    self.schema.range_index, orig_r * CLEAN_PARRY_V2_RANGE_MULT
+                )
+                ranges_updated += 1
+
+            orig_ang = rec.get_float(self.schema.angle_index)
+            if orig_ang <= CLEAN_PARRY_V2_ANGLE_TARGET:
+                rec.set_float(self.schema.angle_index, CLEAN_PARRY_V2_ANGLE_TARGET)
+                if orig_ang != CLEAN_PARRY_V2_ANGLE_TARGET:
+                    angles_updated += 1
+
+            d_slot = rec.get_raw_slot(self.schema.delay_index)
+            if rec.is_valid_positive_float(d_slot):
+                orig_d = rec.get_float(self.schema.delay_index)
+                rec.set_float(
+                    self.schema.delay_index, orig_d * CLEAN_PARRY_V2_DELAY_SCALE
+                )
+                delays_scaled += 1
+
+        return ranges_updated, angles_updated, delays_scaled
+
+    def apply_parry_promax_vip(self) -> tuple[int, int, int, int]:
+        ranges_updated = 0
+        angles_updated = 0
+        delays_scaled = 0
+        windows_adjusted = 0
+        for rec in self.records:
+            r_slot = rec.get_raw_slot(self.schema.range_index)
+            if rec.is_valid_positive_float(r_slot):
+                orig_r = rec.get_float(self.schema.range_index)
+                rec.set_float(
+                    self.schema.range_index, orig_r * PROMAX_VIP_RANGE_MULT
+                )
+                ranges_updated += 1
+
+            orig_ang = rec.get_float(self.schema.angle_index)
+            if orig_ang <= PROMAX_VIP_ANGLE_TARGET:
+                rec.set_float(self.schema.angle_index, PROMAX_VIP_ANGLE_TARGET)
+                if orig_ang != PROMAX_VIP_ANGLE_TARGET:
+                    angles_updated += 1
+
+            d_slot = rec.get_raw_slot(self.schema.delay_index)
+            if rec.is_valid_positive_float(d_slot):
+                orig_d = rec.get_float(self.schema.delay_index)
+                new_d = max(PROMAX_VIP_DELAY_FLOOR_MS, orig_d * PROMAX_VIP_DELAY_SCALE)
+                rec.set_float(self.schema.delay_index, new_d)
+                delays_scaled += 1
+
+            if (
+                self.schema.window_start_index is not None
+                and self.schema.window_end_index is not None
+            ):
+                ws = rec.get_float(self.schema.window_start_index)
+                if ws > PROMAX_VIP_WS_THRESHOLD:
+                    rec.set_float(
+                        self.schema.window_start_index,
+                        max(PROMAX_VIP_WS_MIN, ws - PROMAX_VIP_WS_DELTA),
+                    )
+                we = rec.get_float(self.schema.window_end_index)
+                rec.set_float(self.schema.window_end_index, we + PROMAX_VIP_WE_DELTA)
+                windows_adjusted += 1
+
+        return ranges_updated, angles_updated, delays_scaled, windows_adjusted
 
 
 @dataclass
@@ -957,6 +1090,142 @@ class ConfigDocument:
                 entry.value = f"{val * MASTER_RANGE_MULT:.6f}"
                 if val != 0.0:
                     stats["ranges_scaled"] += 1
+
+        if preserve_byte_length:
+            cur_len = len(self.to_gb_bytes())
+            if cur_len < self.decoded_len:
+                self.trailing_newlines += self.decoded_len - cur_len
+        return stats
+
+    def apply_clean_parry_v2(
+        self, preserve_byte_length: bool = True
+    ) -> dict[str, int]:
+        stats: dict[str, int] = {
+            "preserved_aim": 0,
+            "charge_bounds": 0,
+            "cca_delay": 0,
+            "delays_scaled": 0,
+            "angles": 0,
+            "stamina": 0,
+            "probs": 0,
+            "multi_range": 0,
+            "ranges": 0,
+        }
+        for entry in self.entries:
+            if entry.key is None or entry.value is None:
+                continue
+            sec = entry.section
+            key = entry.key
+
+            if sec.isdigit() or sec in CLEAN_PARRY_V2_PRESERVED_SECTIONS:
+                stats["preserved_aim"] += 1
+                continue
+
+            if sec == "博弈" and key == "最小蓄力时间":
+                entry.value = CLEAN_PARRY_V2_MIN_CHARGE_SEC
+                stats["charge_bounds"] += 1
+            elif sec == "博弈" and key == "最大蓄力时间":
+                entry.value = CLEAN_PARRY_V2_MAX_CHARGE_SEC
+                stats["charge_bounds"] += 1
+            elif sec == "博弈" and key == "CCA延迟":
+                entry.value = CLEAN_PARRY_V2_CCA_DELAY_SEC
+                stats["cca_delay"] += 1
+            elif key in CLEAN_PARRY_V2_TIMING_KEYS:
+                val = float(entry.value)
+                entry.value = f"{val * CLEAN_PARRY_V2_DELAY_SCALE:.6f}"
+                stats["delays_scaled"] += 1
+            elif sec == "振刀" and key == "角度限制":
+                entry.value = CLEAN_PARRY_V2_PARRY_ANGLE
+                stats["angles"] += 1
+            elif sec == "追击状态" and key == "保留精力":
+                entry.value = CLEAN_PARRY_V2_RESERVE_STAMINA
+                stats["stamina"] += 1
+            elif self.is_probability_key(key):
+                entry.value = "1.000000"
+                stats["probs"] += 1
+            elif sec == "多人模式" and key == "检测范围":
+                entry.value = CLEAN_PARRY_V2_MULTI_RANGE
+                stats["multi_range"] += 1
+            elif (sec, key) in CLEAN_PARRY_V2_MELEE_RANGE_KEYS:
+                val = float(entry.value)
+                entry.value = f"{val * CLEAN_PARRY_V2_RANGE_MULT:.6f}"
+                if val != 0.0:
+                    stats["ranges"] += 1
+
+        if preserve_byte_length:
+            cur_len = len(self.to_gb_bytes())
+            if cur_len < self.decoded_len:
+                self.trailing_newlines += self.decoded_len - cur_len
+        return stats
+
+    def apply_parry_promax_vip(
+        self, preserve_byte_length: bool = True
+    ) -> dict[str, int]:
+        stats: dict[str, int] = {
+            "preserved_aim": 0,
+            "auto_view": 0,
+            "charge_bounds": 0,
+            "cca_delay": 0,
+            "dodge_extra": 0,
+            "timing_scaled": 0,
+            "angles": 0,
+            "stamina": 0,
+            "probs": 0,
+            "multi_range": 0,
+            "ranges": 0,
+        }
+        for entry in self.entries:
+            if entry.key is None or entry.value is None:
+                continue
+            sec = entry.section
+            key = entry.key
+
+            if sec.isdigit() or sec in PROMAX_VIP_PRESERVED_SECTIONS:
+                stats["preserved_aim"] += 1
+                continue
+
+            if sec == "振刀" and key == "自动视角":
+                entry.value = "true"
+                stats["auto_view"] += 1
+            elif sec == "博弈" and key == "最小蓄力时间":
+                entry.value = PROMAX_VIP_MIN_CHARGE_SEC
+                stats["charge_bounds"] += 1
+            elif sec == "博弈" and key == "最大蓄力时间":
+                entry.value = PROMAX_VIP_MAX_CHARGE_SEC
+                stats["charge_bounds"] += 1
+            elif sec == "博弈" and key == "CCA延迟":
+                entry.value = PROMAX_VIP_CCA_DELAY_SEC
+                stats["cca_delay"] += 1
+            elif key == "额外时间_闪避":
+                entry.value = PROMAX_VIP_DODGE_EXTRA_SEC
+                stats["dodge_extra"] += 1
+            elif key in PROMAX_VIP_TIMING_KEYS:
+                val = float(entry.value)
+                if val != 0.0:
+                    scaled = max(
+                        PROMAX_VIP_TIMING_FLOOR_SEC, val * PROMAX_VIP_TIMING_SCALE
+                    )
+                    entry.value = f"{scaled:.6f}"
+                    stats["timing_scaled"] += 1
+                else:
+                    entry.value = "0.000000"
+            elif sec == "振刀" and key == "角度限制":
+                entry.value = PROMAX_VIP_PARRY_ANGLE
+                stats["angles"] += 1
+            elif sec == "追击状态" and key == "保留精力":
+                entry.value = PROMAX_VIP_RESERVE_STAMINA
+                stats["stamina"] += 1
+            elif self.is_probability_key(key):
+                entry.value = "1.000000"
+                stats["probs"] += 1
+            elif sec == "多人模式" and key == "检测范围":
+                entry.value = PROMAX_VIP_MULTI_RANGE
+                stats["multi_range"] += 1
+            elif (sec, key) in PROMAX_VIP_MELEE_RANGE_KEYS:
+                val = float(entry.value)
+                entry.value = f"{val * PROMAX_VIP_RANGE_MULT:.6f}"
+                if val != 0.0:
+                    stats["ranges"] += 1
 
         if preserve_byte_length:
             cur_len = len(self.to_gb_bytes())
@@ -2089,6 +2358,450 @@ def verify_full_1v3_master_outputs(input_dir: Path, output_dir: Path) -> None:
     verify_style_preserved(input_dir, output_dir)
 
 
+def verify_clean_parry_v2_outputs(input_dir: Path, output_dir: Path) -> None:
+    in_cfg_path = input_dir / "config.cfg"
+    out_cfg_path = output_dir / "config.cfg"
+    if not out_cfg_path.is_file():
+        raise FileNotFoundError(f"Missing tuned file: {out_cfg_path}")
+
+    in_cfg_raw = in_cfg_path.read_bytes()
+    out_cfg_raw = out_cfg_path.read_bytes()
+    in_cfg = ConfigDocument.parse(in_cfg_raw)
+    out_cfg = ConfigDocument.parse(out_cfg_raw)
+
+    expected_cfg = ConfigDocument.parse(in_cfg_raw)
+    expected_cfg.apply_clean_parry_v2(preserve_byte_length=True)
+    expected_cfg_raw = expected_cfg.serialize()
+    if out_cfg_raw != expected_cfg_raw:
+        raise AssertionError(
+            f"config.cfg clean-parry-v2 mismatch: {len(out_cfg_raw)} bytes != expected {len(expected_cfg_raw)} bytes"
+        )
+    if len(out_cfg_raw) != len(in_cfg_raw):
+        raise AssertionError(
+            f"config.cfg byte length mismatch: {len(out_cfg_raw)} != {len(in_cfg_raw)}"
+        )
+    if len(in_cfg.entries) != len(out_cfg.entries):
+        raise AssertionError(
+            f"config.cfg line count changed: {len(in_cfg.entries)} -> {len(out_cfg.entries)}"
+        )
+
+    checked = {
+        "preserved_aim": 0,
+        "preserved_bools": 0,
+        "delays": 0,
+        "angles": 0,
+        "probs": 0,
+        "ranges": 0,
+    }
+    for idx, (orig, tuned) in enumerate(zip(in_cfg.entries, out_cfg.entries), 1):
+        if orig.section != tuned.section or orig.key != tuned.key:
+            raise AssertionError(f"config.cfg line {idx} key/section mismatch")
+        if orig.key is None:
+            if orig.raw_line != tuned.raw_line:
+                raise AssertionError(f"config.cfg line {idx} header mismatch")
+            continue
+        assert orig.value is not None and tuned.value is not None
+        sec = orig.section
+        key = orig.key
+
+        if sec.isdigit() or sec in CLEAN_PARRY_V2_PRESERVED_SECTIONS:
+            if orig.value != tuned.value:
+                raise AssertionError(
+                    f"config.cfg preserved section modified at [{sec}] {key}: {orig.value} -> {tuned.value}"
+                )
+            checked["preserved_aim"] += 1
+        elif orig.value in ("true", "false"):
+            if orig.value != tuned.value:
+                raise AssertionError(
+                    f"config.cfg boolean modified in clean-parry-v2 at [{sec}] {key}: {orig.value} -> {tuned.value}"
+                )
+            checked["preserved_bools"] += 1
+        elif sec == "博弈" and key == "最小蓄力时间":
+            assert tuned.value == CLEAN_PARRY_V2_MIN_CHARGE_SEC
+        elif sec == "博弈" and key == "最大蓄力时间":
+            assert tuned.value == CLEAN_PARRY_V2_MAX_CHARGE_SEC
+        elif sec == "博弈" and key == "CCA延迟":
+            assert tuned.value == CLEAN_PARRY_V2_CCA_DELAY_SEC
+            checked["delays"] += 1
+        elif key in CLEAN_PARRY_V2_TIMING_KEYS:
+            expected = f"{float(orig.value) * CLEAN_PARRY_V2_DELAY_SCALE:.6f}"
+            assert tuned.value == expected
+            checked["delays"] += 1
+        elif sec == "振刀" and key == "角度限制":
+            assert tuned.value == CLEAN_PARRY_V2_PARRY_ANGLE
+            checked["angles"] += 1
+        elif sec == "追击状态" and key == "保留精力":
+            assert tuned.value == CLEAN_PARRY_V2_RESERVE_STAMINA
+        elif ConfigDocument.is_probability_key(key):
+            assert tuned.value == "1.000000"
+            checked["probs"] += 1
+        elif sec == "多人模式" and key == "检测范围":
+            assert tuned.value == CLEAN_PARRY_V2_MULTI_RANGE
+            checked["ranges"] += 1
+        elif (sec, key) in CLEAN_PARRY_V2_MELEE_RANGE_KEYS:
+            expected = f"{float(orig.value) * CLEAN_PARRY_V2_RANGE_MULT:.6f}"
+            assert tuned.value == expected
+            checked["ranges"] += 1
+        elif orig.value != tuned.value:
+            raise AssertionError(
+                f"config.cfg unexpected change at [{sec}] {key}: {orig.value} -> {tuned.value}"
+            )
+
+    print(
+        f"[PASS] clean-parry-v2 config.cfg: {len(out_cfg_raw)} bytes (delta=0, "
+        f"trailing_nl={out_cfg.trailing_newlines}), preserved_aim={checked['preserved_aim']}, "
+        f"preserved_bools={checked['preserved_bools']}, delays={checked['delays']}, "
+        f"angles={checked['angles']}, probs={checked['probs']}, ranges={checked['ranges']}"
+    )
+
+    for schema in BINARY_SCHEMAS:
+        in_path = input_dir / schema.filename
+        out_path = output_dir / schema.filename
+        if not out_path.is_file():
+            raise FileNotFoundError(f"Missing tuned file: {out_path}")
+
+        in_raw = in_path.read_bytes()
+        out_raw = out_path.read_bytes()
+        if len(in_raw) != len(out_raw):
+            raise AssertionError(
+                f"{schema.filename}: byte length mismatch {len(in_raw)} -> {len(out_raw)}"
+            )
+        if (len(out_raw) - 4) % schema.record_stride != 0:
+            raise AssertionError(f"{schema.filename}: alignment/stride check failed")
+
+        in_tbl = BinaryTable.parse(in_raw, schema)
+        out_tbl = BinaryTable.parse(out_raw, schema)
+        if in_tbl.count != out_tbl.count:
+            raise AssertionError(
+                f"{schema.filename}: count mismatch {in_tbl.count} -> {out_tbl.count}"
+            )
+
+        num_slots = (schema.record_stride - schema.str_bytes) // 4
+        range_checked = 0
+        angle_updated = 0
+        delay_scaled = 0
+        artifacts_preserved = 0
+
+        for idx, (orig_rec, tuned_rec) in enumerate(
+            zip(in_tbl.records, out_tbl.records)
+        ):
+            if orig_rec.raw_name_buf != tuned_rec.raw_name_buf:
+                raise AssertionError(
+                    f"{schema.filename}[{idx}] UTF-16LE name buffer altered"
+                )
+            for slot in range(num_slots):
+                in_slot = orig_rec.get_raw_slot(slot)
+                out_slot = tuned_rec.get_raw_slot(slot)
+                if slot == schema.range_index:
+                    if BinaryRecord.is_valid_positive_float(in_slot):
+                        expected = float32_roundtrip(
+                            orig_rec.get_float(slot) * CLEAN_PARRY_V2_RANGE_MULT
+                        )
+                        actual = tuned_rec.get_float(slot)
+                        if not math.isclose(actual, expected, rel_tol=1e-6, abs_tol=1e-6):
+                            raise AssertionError(
+                                f"{schema.filename}[{idx}] range mismatch: {actual} != {expected}"
+                            )
+                        range_checked += 1
+                    elif in_slot != out_slot:
+                        raise AssertionError(
+                            f"{schema.filename}[{idx}] zero/sentinel range slot changed"
+                        )
+                elif slot == schema.angle_index:
+                    orig_ang = orig_rec.get_float(slot)
+                    expected_ang = (
+                        float32_roundtrip(CLEAN_PARRY_V2_ANGLE_TARGET)
+                        if orig_ang <= CLEAN_PARRY_V2_ANGLE_TARGET
+                        else orig_ang
+                    )
+                    actual_ang = tuned_rec.get_float(slot)
+                    if not math.isclose(
+                        actual_ang, expected_ang, rel_tol=1e-6, abs_tol=1e-6
+                    ):
+                        raise AssertionError(
+                            f"{schema.filename}[{idx}] angle mismatch: {actual_ang} != {expected_ang}"
+                        )
+                    if expected_ang != orig_ang:
+                        angle_updated += 1
+                elif slot == schema.delay_index:
+                    if BinaryRecord.is_valid_positive_float(in_slot):
+                        expected_d = float32_roundtrip(
+                            orig_rec.get_float(slot) * CLEAN_PARRY_V2_DELAY_SCALE
+                        )
+                        actual_d = tuned_rec.get_float(slot)
+                        if not math.isclose(
+                            actual_d, expected_d, rel_tol=1e-6, abs_tol=1e-6
+                        ):
+                            raise AssertionError(
+                                f"{schema.filename}[{idx}] delayMs mismatch: {actual_d} != {expected_d}"
+                            )
+                        delay_scaled += 1
+                    else:
+                        if in_slot != out_slot:
+                            raise AssertionError(
+                                f"{schema.filename}[{idx}] zero/artifact delay slot altered"
+                            )
+                        if orig_rec.get_uint32(slot) != 0:
+                            artifacts_preserved += 1
+                else:
+                    if in_slot != out_slot:
+                        raise AssertionError(
+                            f"{schema.filename}[{idx}] preserved slot {slot} modified"
+                        )
+
+        print(
+            f"[PASS] clean-parry-v2 {schema.filename}: {len(out_raw)} bytes, records={out_tbl.count}, "
+            f"ranges={range_checked}, angles_updated={angle_updated}, delays_scaled={delay_scaled}, "
+            f"artifacts_preserved={artifacts_preserved}"
+        )
+
+    verify_style_preserved(input_dir, output_dir)
+
+
+def verify_parry_promax_vip_outputs(input_dir: Path, output_dir: Path) -> None:
+    in_cfg_path = input_dir / "config.cfg"
+    out_cfg_path = output_dir / "config.cfg"
+    if not out_cfg_path.is_file():
+        raise FileNotFoundError(f"Missing tuned file: {out_cfg_path}")
+
+    in_cfg_raw = in_cfg_path.read_bytes()
+    out_cfg_raw = out_cfg_path.read_bytes()
+    in_cfg = ConfigDocument.parse(in_cfg_raw)
+    out_cfg = ConfigDocument.parse(out_cfg_raw)
+
+    expected_cfg = ConfigDocument.parse(in_cfg_raw)
+    expected_cfg.apply_parry_promax_vip(preserve_byte_length=True)
+    expected_cfg_raw = expected_cfg.serialize()
+    if out_cfg_raw != expected_cfg_raw:
+        raise AssertionError(
+            f"config.cfg parry-promax-vip mismatch: {len(out_cfg_raw)} bytes != expected {len(expected_cfg_raw)} bytes"
+        )
+    if len(out_cfg_raw) != len(in_cfg_raw):
+        raise AssertionError(
+            f"config.cfg byte length mismatch: {len(out_cfg_raw)} != {len(in_cfg_raw)}"
+        )
+    if len(in_cfg.entries) != len(out_cfg.entries):
+        raise AssertionError(
+            f"config.cfg line count changed: {len(in_cfg.entries)} -> {len(out_cfg.entries)}"
+        )
+
+    checked = {
+        "preserved_aim": 0,
+        "preserved_bools": 0,
+        "auto_view": 0,
+        "delays": 0,
+        "angles": 0,
+        "probs": 0,
+        "ranges": 0,
+    }
+    for idx, (orig, tuned) in enumerate(zip(in_cfg.entries, out_cfg.entries), 1):
+        if orig.section != tuned.section or orig.key != tuned.key:
+            raise AssertionError(f"config.cfg line {idx} key/section mismatch")
+        if orig.key is None:
+            if orig.raw_line != tuned.raw_line:
+                raise AssertionError(f"config.cfg line {idx} header mismatch")
+            continue
+        assert orig.value is not None and tuned.value is not None
+        sec = orig.section
+        key = orig.key
+
+        if sec.isdigit() or sec in PROMAX_VIP_PRESERVED_SECTIONS:
+            if orig.value != tuned.value:
+                raise AssertionError(
+                    f"config.cfg preserved section modified at [{sec}] {key}: {orig.value} -> {tuned.value}"
+                )
+            checked["preserved_aim"] += 1
+        elif sec == "振刀" and key == "自动视角":
+            assert tuned.value == "true"
+            checked["auto_view"] += 1
+        elif orig.value in ("true", "false"):
+            if orig.value != tuned.value:
+                raise AssertionError(
+                    f"config.cfg boolean modified in parry-promax-vip at [{sec}] {key}: {orig.value} -> {tuned.value}"
+                )
+            checked["preserved_bools"] += 1
+        elif sec == "博弈" and key == "最小蓄力时间":
+            assert tuned.value == PROMAX_VIP_MIN_CHARGE_SEC
+        elif sec == "博弈" and key == "最大蓄力时间":
+            assert tuned.value == PROMAX_VIP_MAX_CHARGE_SEC
+        elif sec == "博弈" and key == "CCA延迟":
+            assert tuned.value == PROMAX_VIP_CCA_DELAY_SEC
+            checked["delays"] += 1
+        elif key == "额外时间_闪避":
+            assert tuned.value == PROMAX_VIP_DODGE_EXTRA_SEC
+            checked["delays"] += 1
+        elif key in PROMAX_VIP_TIMING_KEYS:
+            val = float(orig.value)
+            expected = (
+                f"{max(PROMAX_VIP_TIMING_FLOOR_SEC, val * PROMAX_VIP_TIMING_SCALE):.6f}"
+                if val != 0.0
+                else "0.000000"
+            )
+            assert tuned.value == expected
+            checked["delays"] += 1
+        elif sec == "振刀" and key == "角度限制":
+            assert tuned.value == PROMAX_VIP_PARRY_ANGLE
+            checked["angles"] += 1
+        elif sec == "追击状态" and key == "保留精力":
+            assert tuned.value == PROMAX_VIP_RESERVE_STAMINA
+        elif ConfigDocument.is_probability_key(key):
+            assert tuned.value == "1.000000"
+            checked["probs"] += 1
+        elif sec == "多人模式" and key == "检测范围":
+            assert tuned.value == PROMAX_VIP_MULTI_RANGE
+            checked["ranges"] += 1
+        elif (sec, key) in PROMAX_VIP_MELEE_RANGE_KEYS:
+            expected = f"{float(orig.value) * PROMAX_VIP_RANGE_MULT:.6f}"
+            assert tuned.value == expected
+            checked["ranges"] += 1
+        elif orig.value != tuned.value:
+            raise AssertionError(
+                f"config.cfg unexpected change at [{sec}] {key}: {orig.value} -> {tuned.value}"
+            )
+
+    print(
+        f"[PASS] parry-promax-vip config.cfg: {len(out_cfg_raw)} bytes (delta=0, "
+        f"trailing_nl={out_cfg.trailing_newlines}), preserved_aim={checked['preserved_aim']}, "
+        f"auto_view={checked['auto_view']}, preserved_bools={checked['preserved_bools']}, "
+        f"delays={checked['delays']}, angles={checked['angles']}, probs={checked['probs']}, "
+        f"ranges={checked['ranges']}"
+    )
+
+    for schema in BINARY_SCHEMAS:
+        in_path = input_dir / schema.filename
+        out_path = output_dir / schema.filename
+        if not out_path.is_file():
+            raise FileNotFoundError(f"Missing tuned file: {out_path}")
+
+        in_raw = in_path.read_bytes()
+        out_raw = out_path.read_bytes()
+        if len(in_raw) != len(out_raw):
+            raise AssertionError(
+                f"{schema.filename}: byte length mismatch {len(in_raw)} -> {len(out_raw)}"
+            )
+        if (len(out_raw) - 4) % schema.record_stride != 0:
+            raise AssertionError(f"{schema.filename}: alignment/stride check failed")
+
+        in_tbl = BinaryTable.parse(in_raw, schema)
+        out_tbl = BinaryTable.parse(out_raw, schema)
+        if in_tbl.count != out_tbl.count:
+            raise AssertionError(
+                f"{schema.filename}: count mismatch {in_tbl.count} -> {out_tbl.count}"
+            )
+
+        num_slots = (schema.record_stride - schema.str_bytes) // 4
+        range_checked = 0
+        angle_updated = 0
+        delay_scaled = 0
+        windows_checked = 0
+        artifacts_preserved = 0
+
+        for idx, (orig_rec, tuned_rec) in enumerate(
+            zip(in_tbl.records, out_tbl.records)
+        ):
+            if orig_rec.raw_name_buf != tuned_rec.raw_name_buf:
+                raise AssertionError(
+                    f"{schema.filename}[{idx}] UTF-16LE name buffer altered"
+                )
+            for slot in range(num_slots):
+                in_slot = orig_rec.get_raw_slot(slot)
+                out_slot = tuned_rec.get_raw_slot(slot)
+                if slot == schema.range_index:
+                    if BinaryRecord.is_valid_positive_float(in_slot):
+                        expected = float32_roundtrip(
+                            orig_rec.get_float(slot) * PROMAX_VIP_RANGE_MULT
+                        )
+                        actual = tuned_rec.get_float(slot)
+                        if not math.isclose(actual, expected, rel_tol=1e-6, abs_tol=1e-6):
+                            raise AssertionError(
+                                f"{schema.filename}[{idx}] range mismatch: {actual} != {expected}"
+                            )
+                        range_checked += 1
+                    elif in_slot != out_slot:
+                        raise AssertionError(
+                            f"{schema.filename}[{idx}] zero/sentinel range slot changed"
+                        )
+                elif slot == schema.angle_index:
+                    orig_ang = orig_rec.get_float(slot)
+                    expected_ang = (
+                        float32_roundtrip(PROMAX_VIP_ANGLE_TARGET)
+                        if orig_ang <= PROMAX_VIP_ANGLE_TARGET
+                        else orig_ang
+                    )
+                    actual_ang = tuned_rec.get_float(slot)
+                    if not math.isclose(
+                        actual_ang, expected_ang, rel_tol=1e-6, abs_tol=1e-6
+                    ):
+                        raise AssertionError(
+                            f"{schema.filename}[{idx}] angle mismatch: {actual_ang} != {expected_ang}"
+                        )
+                    if expected_ang != orig_ang:
+                        angle_updated += 1
+                elif slot == schema.delay_index:
+                    if BinaryRecord.is_valid_positive_float(in_slot):
+                        expected_d = float32_roundtrip(
+                            max(
+                                PROMAX_VIP_DELAY_FLOOR_MS,
+                                orig_rec.get_float(slot) * PROMAX_VIP_DELAY_SCALE,
+                            )
+                        )
+                        actual_d = tuned_rec.get_float(slot)
+                        if not math.isclose(
+                            actual_d, expected_d, rel_tol=1e-6, abs_tol=1e-6
+                        ):
+                            raise AssertionError(
+                                f"{schema.filename}[{idx}] delayMs mismatch: {actual_d} != {expected_d}"
+                            )
+                        delay_scaled += 1
+                    else:
+                        if in_slot != out_slot:
+                            raise AssertionError(
+                                f"{schema.filename}[{idx}] zero/artifact delay slot altered"
+                            )
+                        if orig_rec.get_uint32(slot) != 0:
+                            artifacts_preserved += 1
+                elif slot == schema.window_start_index:
+                    orig_ws = orig_rec.get_float(slot)
+                    expected_ws = (
+                        float32_roundtrip(
+                            max(PROMAX_VIP_WS_MIN, orig_ws - PROMAX_VIP_WS_DELTA)
+                        )
+                        if orig_ws > PROMAX_VIP_WS_THRESHOLD
+                        else orig_ws
+                    )
+                    actual_ws = tuned_rec.get_float(slot)
+                    if not math.isclose(
+                        actual_ws, expected_ws, rel_tol=1e-6, abs_tol=1e-6
+                    ):
+                        raise AssertionError(
+                            f"{schema.filename}[{idx}] windowStart mismatch: {actual_ws} != {expected_ws}"
+                        )
+                    windows_checked += 1
+                elif slot == schema.window_end_index:
+                    orig_we = orig_rec.get_float(slot)
+                    expected_we = float32_roundtrip(orig_we + PROMAX_VIP_WE_DELTA)
+                    actual_we = tuned_rec.get_float(slot)
+                    if not math.isclose(
+                        actual_we, expected_we, rel_tol=1e-6, abs_tol=1e-6
+                    ):
+                        raise AssertionError(
+                            f"{schema.filename}[{idx}] windowEnd mismatch: {actual_we} != {expected_we}"
+                        )
+                else:
+                    if in_slot != out_slot:
+                        raise AssertionError(
+                            f"{schema.filename}[{idx}] preserved slot {slot} modified"
+                        )
+
+        print(
+            f"[PASS] parry-promax-vip {schema.filename}: {len(out_raw)} bytes, records={out_tbl.count}, "
+            f"ranges={range_checked}, angles_updated={angle_updated}, delays_scaled={delay_scaled}, "
+            f"windows={windows_checked}, artifacts_preserved={artifacts_preserved}"
+        )
+
+    verify_style_preserved(input_dir, output_dir)
+
+
 def generate_tuned_output(
     input_dir: Path,
     output_dir: Path,
@@ -2315,6 +3028,81 @@ def generate_full_1v3_master_output(input_dir: Path, output_dir: Path) -> None:
     )
 
 
+def generate_clean_parry_v2_output(input_dir: Path, output_dir: Path) -> None:
+    output_dir.mkdir(parents=True, exist_ok=True)
+
+    cfg_raw = (input_dir / "config.cfg").read_bytes()
+    cfg_doc = ConfigDocument.parse(cfg_raw)
+    stats = cfg_doc.apply_clean_parry_v2(preserve_byte_length=True)
+    cfg_out = cfg_doc.serialize()
+    (output_dir / "config.cfg").write_bytes(cfg_out)
+    print(
+        f"[WRITE] {output_dir / 'config.cfg'} (clean-parry-v2): {len(cfg_out)} bytes "
+        f"(preserved_aim={stats['preserved_aim']}, delays_scaled={stats['delays_scaled']}, "
+        f"cca_delay={stats['cca_delay']}, angles={stats['angles']}, probs={stats['probs']}, "
+        f"multi_range={stats['multi_range']}, ranges={stats['ranges']})"
+    )
+
+    for schema in BINARY_SCHEMAS:
+        raw = (input_dir / schema.filename).read_bytes()
+        table = BinaryTable.parse(raw, schema)
+        r_cnt, a_cnt, d_cnt = table.apply_clean_parry_v2()
+        out_bytes = table.serialize()
+        (output_dir / schema.filename).write_bytes(out_bytes)
+        print(
+            f"[WRITE] {output_dir / schema.filename} (clean-parry-v2): {len(out_bytes)} bytes "
+            f"(records={table.count}, ranges={r_cnt}, angles_updated={a_cnt}, "
+            f"delays_scaled={d_cnt})"
+        )
+
+    style_raw = (input_dir / "Style.bin").read_bytes()
+    style_tbl = StyleTable.parse(style_raw)
+    style_out = style_tbl.serialize()
+    (output_dir / "Style.bin").write_bytes(style_out)
+    print(
+        f"[WRITE] {output_dir / 'Style.bin'} (clean-parry-v2): {len(style_out)} bytes "
+        f"(rgba_vectors={len(style_tbl.colors)}, preserved=True)"
+    )
+
+
+def generate_parry_promax_vip_output(input_dir: Path, output_dir: Path) -> None:
+    output_dir.mkdir(parents=True, exist_ok=True)
+
+    cfg_raw = (input_dir / "config.cfg").read_bytes()
+    cfg_doc = ConfigDocument.parse(cfg_raw)
+    stats = cfg_doc.apply_parry_promax_vip(preserve_byte_length=True)
+    cfg_out = cfg_doc.serialize()
+    (output_dir / "config.cfg").write_bytes(cfg_out)
+    print(
+        f"[WRITE] {output_dir / 'config.cfg'} (parry-promax-vip): {len(cfg_out)} bytes "
+        f"(preserved_aim={stats['preserved_aim']}, auto_view={stats['auto_view']}, "
+        f"timing_scaled={stats['timing_scaled']}, dodge_extra={stats['dodge_extra']}, "
+        f"cca_delay={stats['cca_delay']}, angles={stats['angles']}, probs={stats['probs']}, "
+        f"multi_range={stats['multi_range']}, ranges={stats['ranges']})"
+    )
+
+    for schema in BINARY_SCHEMAS:
+        raw = (input_dir / schema.filename).read_bytes()
+        table = BinaryTable.parse(raw, schema)
+        r_cnt, a_cnt, d_cnt, w_cnt = table.apply_parry_promax_vip()
+        out_bytes = table.serialize()
+        (output_dir / schema.filename).write_bytes(out_bytes)
+        print(
+            f"[WRITE] {output_dir / schema.filename} (parry-promax-vip): {len(out_bytes)} bytes "
+            f"(records={table.count}, ranges={r_cnt}, angles_updated={a_cnt}, "
+            f"delays_scaled={d_cnt}, windows={w_cnt})"
+        )
+
+    style_raw = (input_dir / "Style.bin").read_bytes()
+    style_tbl = StyleTable.parse(style_raw)
+    style_out = style_tbl.serialize()
+    (output_dir / "Style.bin").write_bytes(style_out)
+    print(
+        f"[WRITE] {output_dir / 'Style.bin'} (parry-promax-vip): {len(style_out)} bytes "
+        f"(rgba_vectors={len(style_tbl.colors)}, preserved=True)"
+    )
+
+
 def detect_preset_mode(input_dir: Path, output_dir: Path) -> str:
     in_cfg_path = input_dir / "config.cfg"
     out_cfg_path = output_dir / "config.cfg"
@@ -2323,6 +3111,16 @@ def detect_preset_mode(input_dir: Path, output_dir: Path) -> str:
 
     in_cfg_raw = in_cfg_path.read_bytes()
     out_cfg_raw = out_cfg_path.read_bytes()
+
+    promax_cfg = ConfigDocument.parse(in_cfg_raw)
+    promax_cfg.apply_parry_promax_vip(preserve_byte_length=True)
+    if out_cfg_raw == promax_cfg.serialize():
+        return "parry-promax-vip"
+
+    clean_v2_cfg = ConfigDocument.parse(in_cfg_raw)
+    clean_v2_cfg.apply_clean_parry_v2(preserve_byte_length=True)
+    if out_cfg_raw == clean_v2_cfg.serialize():
+        return "clean-parry-v2"
 
     master_cfg = ConfigDocument.parse(in_cfg_raw)
     master_cfg.apply_full_1v3_master(preserve_byte_length=True)
@@ -2427,6 +3225,25 @@ def build_arg_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--clean-parry-v2",
+        action="store_true",
+        help=(
+            "Apply clean-parry-v2 preset: preserves all booleans and aim sections untouched, tunes "
+            "charge (0.72-1.32s), CCA=0.015s, 0.65x timing offsets/delayMs, 180.0 parry angles, "
+            "保留精力=0.25, 6.5m multi-target range, and 1.08x melee ranges"
+        ),
+    )
+    parser.add_argument(
+        "--parry-promax-vip",
+        action="store_true",
+        help=(
+            "Apply parry-promax-vip preset: preserves aim sections and booleans except 自动视角=true, "
+            "tunes charge (0.68-1.32s), CCA=0.01s, dodge_extra=0.005s, 0.50x timing offsets (>= 0.012s), "
+            "180.0 parry angles, 保留精力=0.22, 6.5m multi-target, 1.12x melee ranges, max(12.0, delayMs*0.5), "
+            "and widened learned.bin acceptance windows"
+        ),
+    )
+    parser.add_argument(
         "--verify",
         action="store_true",
         help="Verify lossless round-trip serialization and validate tuned_output/ structural integrity",
@@ -2446,11 +3263,14 @@ def main(argv: list[str] | None = None) -> int:
             args.balanced_combat,
             args.clutch_1v3,
             args.full_1v3_master,
+            args.clean_parry_v2,
+            args.parry_promax_vip,
         ]
     )
     if preset_flags > 1:
         parser.error(
-            "--super-preset, --beast-ranged, --balanced-combat, --clutch-1v3, and --full-1v3-master are mutually exclusive"
+            "--super-preset, --beast-ranged, --balanced-combat, --clutch-1v3, "
+            "--full-1v3-master, --clean-parry-v2, and --parry-promax-vip are mutually exclusive"
         )
     if preset_flags and explicit_scales:
         parser.error("Preset flags cannot be combined with --delay-scale or --range-mult")
@@ -2465,7 +3285,11 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.verify:
         verify_roundtrip(args.input_dir)
-        if args.full_1v3_master:
+        if args.parry_promax_vip:
+            mode = "parry-promax-vip"
+        elif args.clean_parry_v2:
+            mode = "clean-parry-v2"
+        elif args.full_1v3_master:
             mode = "full-1v3-master"
         elif args.clutch_1v3:
             mode = "clutch-1v3"
@@ -2480,7 +3304,11 @@ def main(argv: list[str] | None = None) -> int:
         else:
             mode = detect_preset_mode(args.input_dir, args.output_dir)
 
-        if mode == "full-1v3-master":
+        if mode == "parry-promax-vip":
+            verify_parry_promax_vip_outputs(input_dir=args.input_dir, output_dir=args.output_dir)
+        elif mode == "clean-parry-v2":
+            verify_clean_parry_v2_outputs(input_dir=args.input_dir, output_dir=args.output_dir)
+        elif mode == "full-1v3-master":
             verify_full_1v3_master_outputs(input_dir=args.input_dir, output_dir=args.output_dir)
         elif mode == "clutch-1v3":
             verify_clutch_1v3_outputs(input_dir=args.input_dir, output_dir=args.output_dir)
@@ -2498,6 +3326,14 @@ def main(argv: list[str] | None = None) -> int:
                 range_mult=range_mult,
             )
         print("[OK] All schema integrity checks passed.")
+        return 0
+
+    if args.parry_promax_vip:
+        generate_parry_promax_vip_output(input_dir=args.input_dir, output_dir=args.output_dir)
+        return 0
+
+    if args.clean_parry_v2:
+        generate_clean_parry_v2_output(input_dir=args.input_dir, output_dir=args.output_dir)
         return 0
 
     if args.full_1v3_master:
