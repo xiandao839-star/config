@@ -370,3 +370,50 @@ All `70` zero-range records (`0x00000000` at `+0x3e8`); `49` match `delayMs > 0.
 | 249 | `male_hero_zhangqiling_uniqueskill_01_branch_01` | 90 | 0 | `"uniqueskill"` | `10.0` |
 
 
+
+## `[白刀]` and `[追击状态]` Complete Key-Value Inventory (Baseline `config.cfg`)
+
+Added for `--iron-parry-1v3`: full baseline key-value inventory of `[白刀]` (19 keys) and `[追击状态]` (14 keys) decoded from root `config.cfg` (GB18030 INI wrapped in Base64).
+
+### `[白刀]` (19 keys)
+
+| Key | Type | Baseline Value |
+| :--- | :--- | :--- |
+| `常规后摇` | `bool` | `true` |
+| `激进模式` | `bool` | `true` |
+| `开关` | `bool` | `true` |
+| `蓝顶时机修正` | `float` | `0.030000` |
+| `拖刀闪` | `bool` | `true` |
+| `抓长闪` | `bool` | `true` |
+| `抓倒地` | `bool` | `true` |
+| `抓短闪` | `bool` | `true` |
+| `抓攻击` | `bool` | `true` |
+| `抓击飞` | `bool` | `true` |
+| `抓空手` | `bool` | `true` |
+| `抓磐石` | `bool` | `true` |
+| `抓起身` | `bool` | `true` |
+| `抓切刀` | `bool` | `true` |
+| `抓受伤` | `bool` | `true` |
+| `抓跳跃` | `bool` | `true` |
+| `抓下蹲` | `bool` | `true` |
+| `抓站立` | `bool` | `true` |
+| `抓振刀` | `bool` | `true` |
+
+### `[追击状态]` (14 keys)
+
+| Key | Type | Baseline Value |
+| :--- | :--- | :--- |
+| `保留精力` | `float` | `2.000000` |
+| `倒地` | `bool` | `true` |
+| `攻击后摇` | `bool` | `true` |
+| `击飞` | `bool` | `true` |
+| `近距离跟闪` | `bool` | `true` |
+| `开关` | `bool` | `true` |
+| `空手` | `bool` | `true` |
+| `起身` | `bool` | `true` |
+| `受伤` | `bool` | `true` |
+| `通用后摇` | `bool` | `true` |
+| `下蹲` | `bool` | `true` |
+| `血量劣势不追` | `bool` | `true` |
+| `站立` | `bool` | `true` |
+| `振刀` | `bool` | `true` |
