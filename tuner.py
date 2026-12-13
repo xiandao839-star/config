@@ -120,6 +120,50 @@ CLUTCH_DELAY_SCALE = 0.60
 CLUTCH_RANGE_MULT = 1.15
 CLUTCH_ANGLE_TARGET = 180.0
 
+MASTER_ENABLE_SECTIONS: frozenset[str] = frozenset(
+    {
+        "反振",
+        "多人模式",
+        "护甲",
+        "技能振刀",
+        "盲区指针",
+        "预警提示",
+        "Activator",
+    }
+)
+MASTER_ENABLE_SECTION_KEYS: frozenset[tuple[str, str]] = frozenset(
+    {
+        ("基础绘制", "盲区预警"),
+        ("基础绘制", "盲区指针"),
+        ("振刀", "开关"),
+        ("振刀", "极限距离闪振"),
+        ("振刀", "自动视角"),
+        ("追击", "开关"),
+        ("追击", "追击攻击"),
+        ("追击状态", "开关"),
+        ("追击状态", "近距离跟闪"),
+    }
+)
+MASTER_PRESERVED_UTILITY_SECTIONS: frozenset[str] = frozenset(
+    {"装备", "道具", "自动技能"}
+)
+MASTER_MIN_CHARGE_SEC = "0.700000"
+MASTER_MAX_CHARGE_SEC = "1.320000"
+MASTER_ZERO_SEC = "0.000000"
+MASTER_RESERVE_STAMINA = "0.100000"
+MASTER_PARRY_ANGLE = "180.000000"
+MASTER_MULTI_RANGE = "15.000000"
+MASTER_BLIND_DISTANCE = "115.000000"
+MASTER_BLIND_DRAW_RANGE = "550.000000"
+MASTER_DELAY_SCALE = 0.60
+MASTER_RANGE_MULT = 1.15
+MASTER_ANGLE_TARGET = 180.0
+MASTER_SKILL_ZERO_RANGE_DEFAULT = 10.0
+MASTER_AIM_HEAD_POS = "1"
+MASTER_AIM_SMOOTH_VALUE = "3.500000"
+MASTER_AIM_SPEED_VALUE = "25.000000"
+MASTER_AIM_MAX_DISTANCE = 35.0
+
 
 @dataclass(frozen=True)
 class BinaryPresetParams:
@@ -390,6 +434,48 @@ class BinaryTable:
                 delays_scaled += 1
 
         return ranges_updated, angles_updated, delays_scaled
+
+    def apply_full_1v3_master(self) -> tuple[int, int, int, int]:
+        zero_activated = 0
+        ranges_scaled = 0
+        angles_updated = 0
+        delays_scaled = 0
+        for rec in self.records:
+            d_slot = rec.get_raw_slot(self.schema.delay_index)
+            orig_d_valid = rec.is_valid_positive_float(d_slot)
+            orig_d = rec.get_float(self.schema.delay_index) if orig_d_valid else 0.0
+
+            r_slot = rec.get_raw_slot(self.schema.range_index)
+            if rec.is_valid_positive_float(r_slot):
+                orig_r = rec.get_float(self.schema.range_index)
+                rec.set_float(self.schema.range_index, orig_r * MASTER_RANGE_MULT)
+                ranges_scaled += 1
+            elif (
+                self.schema.filename == "SkillInfos.bin"
+                and rec.get_uint32(self.schema.range_index) == 0
+            ):
+                name_lower = rec.name.lower()
+                if (
+                    orig_d > 0.0
+                    or "uniqueskill" in name_lower
+                    or "skill" in name_lower
+                ):
+                    rec.set_float(
+                        self.schema.range_index, MASTER_SKILL_ZERO_RANGE_DEFAULT
+                    )
+                    zero_activated += 1
+
+            orig_ang = rec.get_float(self.schema.angle_index)
+            if orig_ang <= MASTER_ANGLE_TARGET:
+                rec.set_float(self.schema.angle_index, MASTER_ANGLE_TARGET)
+                if orig_ang != MASTER_ANGLE_TARGET:
+                    angles_updated += 1
+
+            if orig_d_valid:
+                rec.set_float(self.schema.delay_index, orig_d * MASTER_DELAY_SCALE)
+                delays_scaled += 1
+
+        return zero_activated, ranges_scaled, angles_updated, delays_scaled
 
 
 @dataclass
@@ -745,6 +831,137 @@ class ConfigDocument:
                 if val != 0.0:
                     stats["ranges_scaled"] += 1
 
+        return stats
+
+    def apply_full_1v3_master(
+        self, preserve_byte_length: bool = True
+    ) -> dict[str, int]:
+        stats: dict[str, int] = {
+            "aim_toggles": 0,
+            "aim_pos": 0,
+            "aim_distance": 0,
+            "smooth": 0,
+            "speed": 0,
+            "ranged_toggles": 0,
+            "anti_parry_bools": 0,
+            "section_bools": 0,
+            "clutch_bools": 0,
+            "charge": 0,
+            "zero_delays": 0,
+            "timing_scaled": 0,
+            "parry_angle": 0,
+            "reserve_stamina": 0,
+            "probabilities": 0,
+            "multi_range": 0,
+            "blind_ranges": 0,
+            "ranges_scaled": 0,
+            "preserved_utility": 0,
+        }
+        for entry in self.entries:
+            if entry.key is None or entry.value is None:
+                continue
+            sec = entry.section
+            key = entry.key
+
+            if sec.isdigit():
+                if key in ("aim", "predict"):
+                    entry.value = "true"
+                    stats["aim_toggles"] += 1
+                elif key == "aim_pos":
+                    entry.value = MASTER_AIM_HEAD_POS
+                    stats["aim_pos"] += 1
+                elif key == "aim_distance":
+                    gated = min(float(entry.value), MASTER_AIM_MAX_DISTANCE)
+                    entry.value = f"{gated:.6f}"
+                    stats["aim_distance"] += 1
+                elif key in ("smooth_x", "smooth_y"):
+                    entry.value = MASTER_AIM_SMOOTH_VALUE
+                    stats["smooth"] += 1
+                elif key in ("speed_x", "speed_y"):
+                    entry.value = MASTER_AIM_SPEED_VALUE
+                    stats["speed"] += 1
+                continue
+
+            if sec == "自瞄":
+                if key in ("总开关", "判断技能", "判断远程", "显示范围"):
+                    entry.value = "true"
+                    stats["ranged_toggles"] += 1
+                continue
+
+            if sec in MASTER_PRESERVED_UTILITY_SECTIONS:
+                stats["preserved_utility"] += 1
+                continue
+
+            if sec in MASTER_ENABLE_SECTIONS and entry.value in ("true", "false"):
+                entry.value = "true"
+                if sec == "反振":
+                    stats["anti_parry_bools"] += 1
+                else:
+                    stats["section_bools"] += 1
+                continue
+
+            if (sec, key) in MASTER_ENABLE_SECTION_KEYS and entry.value in (
+                "true",
+                "false",
+            ):
+                entry.value = "true"
+                stats["section_bools"] += 1
+                continue
+
+            if sec == "反振" and ("延迟" in key or "时间" in key or "修正" in key):
+                entry.value = MASTER_ZERO_SEC
+                stats["zero_delays"] += 1
+            elif entry.value in ("true", "false") and any(
+                kw in key for kw in CLUTCH_ENABLE_BOOL_KEYWORDS
+            ):
+                entry.value = "true"
+                stats["clutch_bools"] += 1
+            elif sec == "博弈" and key == "最小蓄力时间":
+                entry.value = MASTER_MIN_CHARGE_SEC
+                stats["charge"] += 1
+            elif sec == "博弈" and key == "最大蓄力时间":
+                entry.value = MASTER_MAX_CHARGE_SEC
+                stats["charge"] += 1
+            elif (sec, key) in (
+                ("博弈", "CCA延迟"),
+                ("振刀", "额外时间_闪避"),
+                ("连招", "钩锁时机修正"),
+            ):
+                entry.value = MASTER_ZERO_SEC
+                stats["zero_delays"] += 1
+            elif sec == "追击状态" and key == "保留精力":
+                entry.value = MASTER_RESERVE_STAMINA
+                stats["reserve_stamina"] += 1
+            elif sec == "振刀" and key == "角度限制":
+                entry.value = MASTER_PARRY_ANGLE
+                stats["parry_angle"] += 1
+            elif sec == "多人模式" and key == "检测范围":
+                entry.value = MASTER_MULTI_RANGE
+                stats["multi_range"] += 1
+            elif sec == "盲区指针" and key == "检测距离":
+                entry.value = MASTER_BLIND_DISTANCE
+                stats["blind_ranges"] += 1
+            elif sec == "盲区指针" and key == "绘制范围":
+                entry.value = MASTER_BLIND_DRAW_RANGE
+                stats["blind_ranges"] += 1
+            elif self.is_probability_key(key):
+                entry.value = "1.000000"
+                stats["probabilities"] += 1
+            elif key in CLUTCH_TIMING_KEYS:
+                val = float(entry.value)
+                entry.value = f"{val * MASTER_DELAY_SCALE:.6f}"
+                if val != 0.0:
+                    stats["timing_scaled"] += 1
+            elif key in CLUTCH_RANGE_KEYS:
+                val = float(entry.value)
+                entry.value = f"{val * MASTER_RANGE_MULT:.6f}"
+                if val != 0.0:
+                    stats["ranges_scaled"] += 1
+
+        if preserve_byte_length:
+            cur_len = len(self.to_gb_bytes())
+            if cur_len < self.decoded_len:
+                self.trailing_newlines += self.decoded_len - cur_len
         return stats
 
 
@@ -1601,6 +1818,277 @@ def verify_clutch_1v3_outputs(input_dir: Path, output_dir: Path) -> None:
     verify_style_preserved(input_dir, output_dir)
 
 
+def verify_full_1v3_master_outputs(input_dir: Path, output_dir: Path) -> None:
+    in_cfg_path = input_dir / "config.cfg"
+    out_cfg_path = output_dir / "config.cfg"
+    if not out_cfg_path.is_file():
+        raise FileNotFoundError(f"Missing tuned file: {out_cfg_path}")
+
+    in_cfg_raw = in_cfg_path.read_bytes()
+    out_cfg_raw = out_cfg_path.read_bytes()
+    in_cfg = ConfigDocument.parse(in_cfg_raw)
+    out_cfg = ConfigDocument.parse(out_cfg_raw)
+
+    expected_cfg = ConfigDocument.parse(in_cfg_raw)
+    expected_cfg.apply_full_1v3_master(preserve_byte_length=True)
+    expected_cfg_raw = expected_cfg.serialize()
+    if out_cfg_raw != expected_cfg_raw:
+        raise AssertionError(
+            f"config.cfg full-1v3-master mismatch: {len(out_cfg_raw)} bytes != expected {len(expected_cfg_raw)} bytes"
+        )
+    if len(out_cfg_raw) != len(in_cfg_raw):
+        raise AssertionError(
+            f"config.cfg byte length mismatch: {len(out_cfg_raw)} != {len(in_cfg_raw)}"
+        )
+    if len(in_cfg.entries) != len(out_cfg.entries):
+        raise AssertionError(
+            f"config.cfg line count changed: {len(in_cfg.entries)} -> {len(out_cfg.entries)}"
+        )
+
+    checked = {
+        "ranged": 0,
+        "anti_parry": 0,
+        "bools": 0,
+        "zero_delays": 0,
+        "timing_scaled": 0,
+        "angles": 0,
+        "probs": 0,
+        "ranges": 0,
+        "preserved_utility": 0,
+    }
+    for idx, (orig, tuned) in enumerate(zip(in_cfg.entries, out_cfg.entries), 1):
+        if orig.section != tuned.section or orig.key != tuned.key:
+            raise AssertionError(f"config.cfg line {idx} key/section mismatch")
+        if orig.key is None:
+            if orig.raw_line != tuned.raw_line:
+                raise AssertionError(f"config.cfg line {idx} header mismatch")
+            continue
+        assert orig.value is not None and tuned.value is not None
+        sec = orig.section
+        key = orig.key
+
+        if sec.isdigit():
+            if key in ("aim", "predict"):
+                assert tuned.value == "true"
+                checked["ranged"] += 1
+            elif key == "aim_pos":
+                assert tuned.value == MASTER_AIM_HEAD_POS
+                checked["ranged"] += 1
+            elif key == "aim_distance":
+                expected = f"{min(float(orig.value), MASTER_AIM_MAX_DISTANCE):.6f}"
+                assert tuned.value == expected
+                checked["ranged"] += 1
+            elif key in ("smooth_x", "smooth_y"):
+                assert tuned.value == MASTER_AIM_SMOOTH_VALUE
+                checked["ranged"] += 1
+            elif key in ("speed_x", "speed_y"):
+                assert tuned.value == MASTER_AIM_SPEED_VALUE
+                checked["ranged"] += 1
+            elif orig.value != tuned.value:
+                raise AssertionError(
+                    f"config.cfg unexpected numeric section change at [{sec}] {key}: {orig.value} -> {tuned.value}"
+                )
+        elif sec == "自瞄":
+            if key in ("总开关", "判断技能", "判断远程", "显示范围"):
+                assert tuned.value == "true"
+                checked["ranged"] += 1
+            elif orig.value != tuned.value:
+                raise AssertionError(
+                    f"config.cfg unexpected [自瞄] change at {key}: {orig.value} -> {tuned.value}"
+                )
+        elif sec in MASTER_PRESERVED_UTILITY_SECTIONS:
+            if orig.value != tuned.value:
+                raise AssertionError(
+                    f"config.cfg preserved utility section modified at [{sec}] {key}: {orig.value} -> {tuned.value}"
+                )
+            checked["preserved_utility"] += 1
+        elif sec in MASTER_ENABLE_SECTIONS and orig.value in ("true", "false"):
+            assert tuned.value == "true"
+            if sec == "反振":
+                checked["anti_parry"] += 1
+            else:
+                checked["bools"] += 1
+        elif (sec, key) in MASTER_ENABLE_SECTION_KEYS and orig.value in (
+            "true",
+            "false",
+        ):
+            assert tuned.value == "true"
+            checked["bools"] += 1
+        elif sec == "反振" and ("延迟" in key or "时间" in key or "修正" in key):
+            assert tuned.value == MASTER_ZERO_SEC
+            checked["zero_delays"] += 1
+        elif orig.value in ("true", "false") and any(
+            kw in key for kw in CLUTCH_ENABLE_BOOL_KEYWORDS
+        ):
+            assert tuned.value == "true"
+            checked["bools"] += 1
+        elif sec == "博弈" and key == "最小蓄力时间":
+            assert tuned.value == MASTER_MIN_CHARGE_SEC
+        elif sec == "博弈" and key == "最大蓄力时间":
+            assert tuned.value == MASTER_MAX_CHARGE_SEC
+        elif (sec, key) in (
+            ("博弈", "CCA延迟"),
+            ("振刀", "额外时间_闪避"),
+            ("连招", "钩锁时机修正"),
+        ):
+            assert tuned.value == MASTER_ZERO_SEC
+            checked["zero_delays"] += 1
+        elif sec == "追击状态" and key == "保留精力":
+            assert tuned.value == MASTER_RESERVE_STAMINA
+        elif sec == "振刀" and key == "角度限制":
+            assert tuned.value == MASTER_PARRY_ANGLE
+            checked["angles"] += 1
+        elif sec == "多人模式" and key == "检测范围":
+            assert tuned.value == MASTER_MULTI_RANGE
+            checked["ranges"] += 1
+        elif sec == "盲区指针" and key == "检测距离":
+            assert tuned.value == MASTER_BLIND_DISTANCE
+            checked["ranges"] += 1
+        elif sec == "盲区指针" and key == "绘制范围":
+            assert tuned.value == MASTER_BLIND_DRAW_RANGE
+            checked["ranges"] += 1
+        elif ConfigDocument.is_probability_key(key):
+            assert tuned.value == "1.000000"
+            checked["probs"] += 1
+        elif key in CLUTCH_TIMING_KEYS:
+            expected = f"{float(orig.value) * MASTER_DELAY_SCALE:.6f}"
+            assert tuned.value == expected
+            checked["timing_scaled"] += 1
+        elif key in CLUTCH_RANGE_KEYS:
+            expected = f"{float(orig.value) * MASTER_RANGE_MULT:.6f}"
+            assert tuned.value == expected
+            checked["ranges"] += 1
+        elif orig.value != tuned.value:
+            raise AssertionError(
+                f"config.cfg unexpected change at [{sec}] {key}: {orig.value} -> {tuned.value}"
+            )
+
+    print(
+        f"[PASS] full-1v3-master config.cfg: {len(out_cfg_raw)} bytes (delta=0, "
+        f"trailing_nl={out_cfg.trailing_newlines}), ranged={checked['ranged']}, "
+        f"anti_parry={checked['anti_parry']}, bools={checked['bools']}, "
+        f"zero_delays={checked['zero_delays']}, timing_scaled={checked['timing_scaled']}, "
+        f"angles={checked['angles']}, probs={checked['probs']}, ranges={checked['ranges']}, "
+        f"preserved_utility={checked['preserved_utility']}"
+    )
+
+    for schema in BINARY_SCHEMAS:
+        in_path = input_dir / schema.filename
+        out_path = output_dir / schema.filename
+        if not out_path.is_file():
+            raise FileNotFoundError(f"Missing tuned file: {out_path}")
+
+        in_raw = in_path.read_bytes()
+        out_raw = out_path.read_bytes()
+        if len(in_raw) != len(out_raw):
+            raise AssertionError(
+                f"{schema.filename}: byte length mismatch {len(in_raw)} -> {len(out_raw)}"
+            )
+        if (len(out_raw) - 4) % schema.record_stride != 0:
+            raise AssertionError(f"{schema.filename}: alignment/stride check failed")
+
+        in_tbl = BinaryTable.parse(in_raw, schema)
+        out_tbl = BinaryTable.parse(out_raw, schema)
+        if in_tbl.count != out_tbl.count:
+            raise AssertionError(f"{schema.filename}: count mismatch {in_tbl.count} -> {out_tbl.count}")
+
+        num_slots = (schema.record_stride - schema.str_bytes) // 4
+        zero_activated = 0
+        range_scaled = 0
+        angle_updated = 0
+        delay_scaled = 0
+        artifacts_preserved = 0
+
+        for idx, (orig_rec, tuned_rec) in enumerate(zip(in_tbl.records, out_tbl.records)):
+            if orig_rec.raw_name_buf != tuned_rec.raw_name_buf:
+                raise AssertionError(
+                    f"{schema.filename}[{idx}] UTF-16LE name buffer altered"
+                )
+            orig_d_slot = orig_rec.get_raw_slot(schema.delay_index)
+            orig_d_valid = BinaryRecord.is_valid_positive_float(orig_d_slot)
+            orig_d = orig_rec.get_float(schema.delay_index) if orig_d_valid else 0.0
+
+            for slot in range(num_slots):
+                in_slot = orig_rec.get_raw_slot(slot)
+                out_slot = tuned_rec.get_raw_slot(slot)
+                if slot == schema.range_index:
+                    if BinaryRecord.is_valid_positive_float(in_slot):
+                        expected = float32_roundtrip(orig_rec.get_float(slot) * MASTER_RANGE_MULT)
+                        actual = tuned_rec.get_float(slot)
+                        if not math.isclose(actual, expected, rel_tol=1e-6, abs_tol=1e-6):
+                            raise AssertionError(
+                                f"{schema.filename}[{idx}] range mismatch: {actual} != {expected}"
+                            )
+                        range_scaled += 1
+                    elif (
+                        schema.filename == "SkillInfos.bin"
+                        and orig_rec.get_uint32(slot) == 0
+                        and (
+                            orig_d > 0.0
+                            or "uniqueskill" in orig_rec.name.lower()
+                            or "skill" in orig_rec.name.lower()
+                        )
+                    ):
+                        actual = tuned_rec.get_float(slot)
+                        if not math.isclose(
+                            actual, MASTER_SKILL_ZERO_RANGE_DEFAULT, rel_tol=1e-6, abs_tol=1e-6
+                        ):
+                            raise AssertionError(
+                                f"{schema.filename}[{idx}] zero-range activation mismatch: {actual} != {MASTER_SKILL_ZERO_RANGE_DEFAULT}"
+                            )
+                        zero_activated += 1
+                    elif in_slot != out_slot:
+                        raise AssertionError(
+                            f"{schema.filename}[{idx}] zero/sentinel range slot changed"
+                        )
+                elif slot == schema.angle_index:
+                    orig_ang = orig_rec.get_float(slot)
+                    expected_ang = (
+                        float32_roundtrip(MASTER_ANGLE_TARGET)
+                        if orig_ang <= MASTER_ANGLE_TARGET
+                        else orig_ang
+                    )
+                    actual_ang = tuned_rec.get_float(slot)
+                    if not math.isclose(actual_ang, expected_ang, rel_tol=1e-6, abs_tol=1e-6):
+                        raise AssertionError(
+                            f"{schema.filename}[{idx}] angle mismatch: {actual_ang} != {expected_ang}"
+                        )
+                    if expected_ang != orig_ang:
+                        angle_updated += 1
+                elif slot == schema.delay_index:
+                    if BinaryRecord.is_valid_positive_float(in_slot):
+                        expected_d = float32_roundtrip(
+                            orig_rec.get_float(slot) * MASTER_DELAY_SCALE
+                        )
+                        actual_d = tuned_rec.get_float(slot)
+                        if not math.isclose(actual_d, expected_d, rel_tol=1e-6, abs_tol=1e-6):
+                            raise AssertionError(
+                                f"{schema.filename}[{idx}] delayMs mismatch: {actual_d} != {expected_d}"
+                            )
+                        delay_scaled += 1
+                    else:
+                        if in_slot != out_slot:
+                            raise AssertionError(
+                                f"{schema.filename}[{idx}] zero/artifact delay slot altered"
+                            )
+                        if orig_rec.get_uint32(slot) != 0:
+                            artifacts_preserved += 1
+                else:
+                    if in_slot != out_slot:
+                        raise AssertionError(
+                            f"{schema.filename}[{idx}] preserved slot {slot} modified"
+                        )
+
+        print(
+            f"[PASS] full-1v3-master {schema.filename}: {len(out_raw)} bytes, records={out_tbl.count}, "
+            f"zero_activated={zero_activated}, ranges_scaled={range_scaled}, "
+            f"angles_updated={angle_updated}, delays_scaled={delay_scaled}, "
+            f"artifacts_preserved={artifacts_preserved}"
+        )
+
+    verify_style_preserved(input_dir, output_dir)
+
+
 def generate_tuned_output(
     input_dir: Path,
     output_dir: Path,
@@ -1787,6 +2275,46 @@ def generate_clutch_1v3_output(input_dir: Path, output_dir: Path) -> None:
     )
 
 
+def generate_full_1v3_master_output(input_dir: Path, output_dir: Path) -> None:
+    output_dir.mkdir(parents=True, exist_ok=True)
+
+    cfg_raw = (input_dir / "config.cfg").read_bytes()
+    cfg_doc = ConfigDocument.parse(cfg_raw)
+    stats = cfg_doc.apply_full_1v3_master(preserve_byte_length=True)
+    cfg_out = cfg_doc.serialize()
+    (output_dir / "config.cfg").write_bytes(cfg_out)
+    print(
+        f"[WRITE] {output_dir / 'config.cfg'} (full-1v3-master): {len(cfg_out)} bytes "
+        f"(anti_parry_bools={stats['anti_parry_bools']}, section_bools={stats['section_bools']}, "
+        f"aim_pos={stats['aim_pos']}, aim_distance={stats['aim_distance']}, "
+        f"zero_delays={stats['zero_delays']}, timing_scaled={stats['timing_scaled']}, "
+        f"parry_angle={stats['parry_angle']}, probs={stats['probabilities']}, "
+        f"multi_range={stats['multi_range']}, blind_ranges={stats['blind_ranges']}, "
+        f"ranges_scaled={stats['ranges_scaled']})"
+    )
+
+    for schema in BINARY_SCHEMAS:
+        raw = (input_dir / schema.filename).read_bytes()
+        table = BinaryTable.parse(raw, schema)
+        z_cnt, r_cnt, a_cnt, d_cnt = table.apply_full_1v3_master()
+        out_bytes = table.serialize()
+        (output_dir / schema.filename).write_bytes(out_bytes)
+        print(
+            f"[WRITE] {output_dir / schema.filename} (full-1v3-master): {len(out_bytes)} bytes "
+            f"(records={table.count}, zero_activated={z_cnt}, ranges_scaled={r_cnt}, "
+            f"angles_updated={a_cnt}, delays_scaled={d_cnt})"
+        )
+
+    style_raw = (input_dir / "Style.bin").read_bytes()
+    style_tbl = StyleTable.parse(style_raw)
+    style_out = style_tbl.serialize()
+    (output_dir / "Style.bin").write_bytes(style_out)
+    print(
+        f"[WRITE] {output_dir / 'Style.bin'} (full-1v3-master): {len(style_out)} bytes "
+        f"(rgba_vectors={len(style_tbl.colors)}, preserved=True)"
+    )
+
+
 def detect_preset_mode(input_dir: Path, output_dir: Path) -> str:
     in_cfg_path = input_dir / "config.cfg"
     out_cfg_path = output_dir / "config.cfg"
@@ -1795,6 +2323,11 @@ def detect_preset_mode(input_dir: Path, output_dir: Path) -> str:
 
     in_cfg_raw = in_cfg_path.read_bytes()
     out_cfg_raw = out_cfg_path.read_bytes()
+
+    master_cfg = ConfigDocument.parse(in_cfg_raw)
+    master_cfg.apply_full_1v3_master(preserve_byte_length=True)
+    if out_cfg_raw == master_cfg.serialize():
+        return "full-1v3-master"
 
     clutch_cfg = ConfigDocument.parse(in_cfg_raw)
     clutch_cfg.apply_clutch_1v3()
@@ -1884,6 +2417,16 @@ def build_arg_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--full-1v3-master",
+        action="store_true",
+        help=(
+            "Apply full-1v3-master preset: enables anti-parry/multi-target/radar/auto-view toggles, "
+            "preserves [装备]/[道具]/[自动技能], keeps 0.70-1.32s charge, 保留精力=0.10, 180.0 parry "
+            "angles, 0.60x timing offsets, 15.0m multi-target, 115.0/550.0 blind-spot radii, "
+            "35.0m head-lock aim, and 10.0m SkillInfos.bin hero skill activation"
+        ),
+    )
+    parser.add_argument(
         "--verify",
         action="store_true",
         help="Verify lossless round-trip serialization and validate tuned_output/ structural integrity",
@@ -1897,11 +2440,17 @@ def main(argv: list[str] | None = None) -> int:
 
     explicit_scales = args.delay_scale is not None or args.range_mult is not None
     preset_flags = sum(
-        [args.super_preset, args.beast_ranged, args.balanced_combat, args.clutch_1v3]
+        [
+            args.super_preset,
+            args.beast_ranged,
+            args.balanced_combat,
+            args.clutch_1v3,
+            args.full_1v3_master,
+        ]
     )
     if preset_flags > 1:
         parser.error(
-            "--super-preset, --beast-ranged, --balanced-combat, and --clutch-1v3 are mutually exclusive"
+            "--super-preset, --beast-ranged, --balanced-combat, --clutch-1v3, and --full-1v3-master are mutually exclusive"
         )
     if preset_flags and explicit_scales:
         parser.error("Preset flags cannot be combined with --delay-scale or --range-mult")
@@ -1916,7 +2465,9 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.verify:
         verify_roundtrip(args.input_dir)
-        if args.clutch_1v3:
+        if args.full_1v3_master:
+            mode = "full-1v3-master"
+        elif args.clutch_1v3:
             mode = "clutch-1v3"
         elif args.balanced_combat:
             mode = "balanced-combat"
@@ -1929,7 +2480,9 @@ def main(argv: list[str] | None = None) -> int:
         else:
             mode = detect_preset_mode(args.input_dir, args.output_dir)
 
-        if mode == "clutch-1v3":
+        if mode == "full-1v3-master":
+            verify_full_1v3_master_outputs(input_dir=args.input_dir, output_dir=args.output_dir)
+        elif mode == "clutch-1v3":
             verify_clutch_1v3_outputs(input_dir=args.input_dir, output_dir=args.output_dir)
         elif mode == "balanced-combat":
             verify_balanced_combat_outputs(input_dir=args.input_dir, output_dir=args.output_dir)
@@ -1945,6 +2498,10 @@ def main(argv: list[str] | None = None) -> int:
                 range_mult=range_mult,
             )
         print("[OK] All schema integrity checks passed.")
+        return 0
+
+    if args.full_1v3_master:
+        generate_full_1v3_master_output(input_dir=args.input_dir, output_dir=args.output_dir)
         return 0
 
     if args.clutch_1v3:

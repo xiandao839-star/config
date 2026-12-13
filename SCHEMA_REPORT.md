@@ -250,3 +250,123 @@ Boolean keys outside `[0]`, `[104]`, `[108]`–`[113]`, `[自瞄]`, and `[Activa
 | L494 | `[振刀]` | `极限距离闪振` | `true` | `闪振` | `true` |
 | L605 | `[追击]` | `追击攻击` | `true` | `追击` | `true` |
 
+---
+
+## 9. `--full-1v3-master` Section Dump & `SkillInfos.bin` Zero-Range Audit
+
+Inspection of all requested 1v3 automation/HUD sections across the `40`-section, `649`-line [`config.cfg`](config.cfg) (`13,224` bytes Base64 / `9,916` bytes decoded GB18030) and all `70` records with `range == 0.0` in [`SkillInfos.bin`](SkillInfos.bin) (`253` records total).
+
+> [!NOTE]
+> Three section headers listed in the `--full-1v3-master` specification (`[护甲]`, `[技能振刀]`, and `[Activator]`) do **not** exist in this `40`-section `config.cfg` (similarly, keys literally named `跳振`, `振刀自瞄`, `先闪后振`, delay keys under `[反振]`, and boolean keys inside `[盲区指针]`/`[预警提示]` are absent). Closest existing counterparts reside under `[装备]` (`护甲-Lv1`–`护甲-Lv5`), `[道具]`, `[自动技能]`, `[基础绘制]` (`盲区预警`, `盲区指针`), and `[振刀]` (`自动视角`). Under `--full-1v3-master`, `[装备]` tier filters, `[道具]`, and `[自动技能]` are preserved untouched.
+
+### 9.1 Full Key-Value Dump of Requested & Related Sections (`config.cfg`)
+
+| Section | Presence | Line | Key | Type | Baseline Value | `--full-1v3-master` Action |
+| :--- | :--- | ---: | :--- | :--- | :--- | :--- |
+| `[反振]` | Present (10 keys, 0 delay keys) | L179 | `哈迪出蓄` | `bool` | `true` | `true` (enabled) |
+| `[反振]` | Present | L180 | `季莹莹出蓄` | `bool` | `true` | `true` (enabled) |
+| `[反振]` | Present | L181 | `慢蓄力不压长闪` | `bool` | `true` | `true` (enabled) |
+| `[反振]` | Present | L182 | `视野内多个目标不出蓄` | `bool` | `true` | `true` (enabled) |
+| `[反振]` | Present | L183 | `蓄力抓背身` | `bool` | `false` | `true` (enabled) |
+| `[反振]` | Present | L184 | `蓄力抓攻击` | `bool` | `true` | `true` (enabled) |
+| `[反振]` | Present | L185 | `蓄力抓闪` | `bool` | `true` | `true` (enabled) |
+| `[反振]` | Present | L186 | `蓄力抓受伤` | `bool` | `true` | `true` (enabled) |
+| `[反振]` | Present | L187 | `蓄力抓振` | `bool` | `true` | `true` (enabled) |
+| `[反振]` | Present | L188 | `张起灵出蓄` | `bool` | `true` | `true` (enabled) |
+| `[护甲]` | **Absent** | — | *(no `[护甲]` section)* | — | — | Documented absent (`护甲-Lv1`..`Lv5` in `[装备]` preserved) |
+| `[技能振刀]` | **Absent** | — | *(no `[技能振刀]` section)* | — | — | Documented absent (`[自动技能]`/`[技能]` preserved) |
+| `[Activator]` | **Absent** | — | *(no `[Activator]` section)* | — | — | Documented absent (`[道具]`/`[游戏按键]` preserved) |
+| `[多人模式]` | Present (2 keys) | L176 | `检测范围` | `float` | `10.000000` | `15.000000` |
+| `[多人模式]` | Present | L177 | `开关` | `bool` | `true` | `true` (enabled) |
+| `[盲区指针]` | Present (3 keys, 0 bool keys) | L394 | `绘制范围` | `float` | `500.000000` | `550.000000` |
+| `[盲区指针]` | Present | L395 | `检测距离` | `float` | `100.000000` | `115.000000` |
+| `[盲区指针]` | Present | L396 | `信息大小` | `float` | `30.000000` | `30.000000` (preserved) |
+| `[预警提示]` | Present (2 keys, 0 bool keys) | L487 | `警告距离` | `float` | `100.000000` | `115.000000` (`* 1.15`) |
+| `[预警提示]` | Present | L488 | `信息大小` | `float` | `22.100000` | `22.100000` (preserved) |
+
+#### Closest Counterpart Keys Inspected (for Missing Section Coverage)
+
+- **`[装备]` Armor Tier Safety Filter (L525–L529, preserved)**: `护甲-Lv1=false` (`bool`), `护甲-Lv2=false` (`bool`), `护甲-Lv3=true` (`bool`), `护甲-Lv4=true` (`bool`), `护甲-Lv5=true` (`bool`).
+- **`[道具]` Consumables & Upgrades (L150–L167, preserved)**: `道具-暗潮币=true`, `道具-大包凝血丸=false`, `道具-飞索线轴=false`, `道具-高级护甲粉末=false`, `道具-护甲粉末=false`, `道具-雷池铜钱=true`, `道具-凝血丸=false`, `道具-武备匣=false`, `扩容-道具扩容=true`, `扩容-魂玉扩容=true`, `扩容-武器扩容=true`, `鹰雕像解密=true`, `增益-刺梨=true`, `增益-蒲公英=false`, `增益-沙梨圣果=true`, `增益-沙叻=true`, `增益-雪莲=false`, `增益-萤火虫=true` (all `bool`).
+- **`[自动技能]` Auto-Skill Triggers (L624–L642, preserved)**: `按下侧键才用=true`, `白刃取·夺=true`, `白刃取·摔=true`, `冰心诀=true`, `冰心诀·寒潮=true`, `大变活人=true`, `大变活人·袭=true`, `技能只顶技能=true`, `季莹莹F3=false`, `金钟罩·振刀=true`, `昆仑决·封=true`, `昆仑决·禁疗=true`, `燎原劲=true`, `燎原劲·化劲=true`, `燎原劲·巨焰=false`, `陷阵·猛志=true`, `幽冥火·突焰=false`, `镇山林=true`, `织雾·瞬=false` (all `bool`).
+- **`[基础绘制]` Blind-Spot Toggles (L307–L308, enabled)**: `盲区预警=true` (`bool`), `盲区指针=true` (`bool`).
+- **`[振刀]` Auto-Aim Angle Toggle (L499)**: `自动视角=false` (`bool` -> `true` under `--full-1v3-master`).
+
+### 9.2 `SkillInfos.bin` Records with Baseline `range == 0.0` (70 / 253)
+
+All `70` zero-range records (`0x00000000` at `+0x3e8`); `49` match `delayMs > 0.0` (`8` records) or `"uniqueskill"`/`"skill"` (`41` records) and receive default `range = 10.0` (`00 00 20 41`), while `21` non-skill records stay `0.0`:
+
+| Index | `name` (`UTF-16LE`) | Baseline `angle` | Baseline `delayMs` | Activation Match Reason | `--full-1v3-master` `range` |
+| ---: | :--- | ---: | ---: | :--- | :--- |
+| 0 | `female_hero_yaodaoji_attack_01` | 60 | 50 | `delayMs=50>0` | `10.0` |
+| 1 | `female_hero_yaodaoji_jump_attack_01` | 60 | 50 | `delayMs=50>0` | `10.0` |
+| 2 | `female_hero_yaodaoji_attack_01_branch_01` | 60 | 50 | `delayMs=50>0` | `10.0` |
+| 3 | `female_hero_yaodaoji_jump_attack_01_branch_01` | 60 | 50 | `delayMs=50>0` | `10.0` |
+| 4 | `female_hero_yaodaoji_attack_01_branch_02` | 60 | 50 | `delayMs=50>0` | `10.0` |
+| 5 | `female_hero_yaodaoji_jump_attack_01_branch_02` | 60 | 50 | `delayMs=50>0` | `10.0` |
+| 43 | `female_hero_cuisanniang_uniqueskill_01` | 90 | 0 | `"uniqueskill"` | `10.0` |
+| 44 | `female_hero_cuisanniang_jump_uniqueskill_01_recover` | 90 | 0 | `"uniqueskill"` | `10.0` |
+| 64 | `male_hero_spiritsman_uniqueskill_01` | 90 | 0 | `"uniqueskill"` | `10.0` |
+| 65 | `male_hero_spiritsman_jump_uniqueskill_01` | 90 | 0 | `"uniqueskill"` | `10.0` |
+| 66 | `male_hero_spiritsman_uniqueskill_01_copy_01` | 90 | 0 | `"uniqueskill"` | `10.0` |
+| 67 | `male_hero_spiritsman_jump_uniqueskill_01_copy_01` | 90 | 0 | `"uniqueskill"` | `10.0` |
+| 68 | `male_hero_spiritsman_uniqueskill_01_copy_02` | 90 | 0 | `"uniqueskill"` | `10.0` |
+| 69 | `male_hero_spiritsman_jump_uniqueskill_01_copy_02` | 90 | 0 | `"uniqueskill"` | `10.0` |
+| 105 | `female_hero_onmyoji_uniqueskill_01_copy_02` | 90 | 0 | `"uniqueskill"` | `10.0` |
+| 106 | `female_hero_onmyoji_jump_uniqueskill_01_copy_02` | 90 | 0 | `"uniqueskill"` | `10.0` |
+| 107 | `female_hero_onmyoji_attack_04_san` | 90 | 0 | none (basic/non-skill) | `0.0` (preserved) |
+| 108 | `female_hero_onmyoji_attack_04_san_branch_01` | 90 | 0 | none (basic/non-skill) | `0.0` (preserved) |
+| 109 | `female_hero_onmyoji_attack_04_san_branch_02` | 90 | 0 | none (basic/non-skill) | `0.0` (preserved) |
+| 110 | `female_hero_shenmiao_attack_01_90` | 90 | 0 | none (basic/non-skill) | `0.0` (preserved) |
+| 111 | `female_hero_shenmiao_jump_attack_01_90` | 90 | 0 | none (basic/non-skill) | `0.0` (preserved) |
+| 112 | `female_hero_shenmiao_attack_01_branch_01_90` | 90 | 0 | none (basic/non-skill) | `0.0` (preserved) |
+| 113 | `female_hero_shenmiao_jump_attack_01_branch_01_90` | 90 | 0 | none (basic/non-skill) | `0.0` (preserved) |
+| 116 | `female_shenmiao_mech_attack_03_pre` | 90 | 0 | none (basic/non-skill) | `0.0` (preserved) |
+| 117 | `male_hero_wolfman_uniqueskill_01` | 90 | 0 | `"uniqueskill"` | `10.0` |
+| 118 | `male_hero_wolfman_uniqueskill_01_copy_01` | 90 | 0 | `"uniqueskill"` | `10.0` |
+| 119 | `male_hero_wolfman_uniqueskill_01_copy_02` | 90 | 0 | `"uniqueskill"` | `10.0` |
+| 128 | `male_hero_huwei_uniqueskill_01` | 360 | 0 | `"uniqueskill"` | `10.0` |
+| 129 | `male_hero_huwei_jump_uniqueskill_01` | 360 | 0 | `"uniqueskill"` | `10.0` |
+| 142 | `male_hero_huwei_uniqueskill_01_branch_01` | 360 | 0 | `"uniqueskill"` | `10.0` |
+| 143 | `male_hero_huwei_jump_uniqueskill_01_branch_01` | 360 | 0 | `"uniqueskill"` | `10.0` |
+| 150 | `female_hero_jiyingying_uniqueskill_01` | 90 | 0 | `"uniqueskill"` | `10.0` |
+| 151 | `female_hero_jiyingying_jump_uniqueskill_01` | 90 | 0 | `"uniqueskill"` | `10.0` |
+| 152 | `female_hero_jiyingying_uniqueskill_01_branch_01` | 90 | 0 | `"uniqueskill"` | `10.0` |
+| 153 | `female_hero_jiyingying_jump_uniqueskill_01_branch_01` | 90 | 0 | `"uniqueskill"` | `10.0` |
+| 154 | `female_hero_jiyingying_uniqueskill_01_branch_02` | 360 | 0 | `"uniqueskill"` | `10.0` |
+| 155 | `female_hero_jiyingying_jump_uniqueskill_01_branch_02` | 360 | 0 | `"uniqueskill"` | `10.0` |
+| 171 | `female_hero_yulinglong_attack_01` | 360 | 0 | none (basic/non-skill) | `0.0` (preserved) |
+| 172 | `female_hero_yulinglong_jump_attack_01` | 360 | 0 | none (basic/non-skill) | `0.0` (preserved) |
+| 173 | `female_hero_yulinglong_attack_01_branch_01` | 60 | 50 | `delayMs=50>0` | `10.0` |
+| 174 | `female_hero_yulinglong_jump_attack_01_branch_01` | 60 | 50 | `delayMs=50>0` | `10.0` |
+| 179 | `male_hero_liulian_attack_01` | 90 | 0 | none (basic/non-skill) | `0.0` (preserved) |
+| 180 | `male_hero_liulian_jump_attack_01` | 90 | 0 | none (basic/non-skill) | `0.0` (preserved) |
+| 198 | `female_hero_caixishi_uniqueskill_01` | 90 | 0 | `"uniqueskill"` | `10.0` |
+| 199 | `female_hero_caixishi_jump_uniqueskill_01` | 90 | 0 | `"uniqueskill"` | `10.0` |
+| 200 | `female_hero_caixishi_uniqueskill_01_branch_01` | 90 | 0 | `"uniqueskill"` | `10.0` |
+| 201 | `female_hero_caixishi_jump_uniqueskill_01_branch_01` | 90 | 0 | `"uniqueskill"` | `10.0` |
+| 206 | `female_hero_weiqing_attack_01` | 360 | 0 | none (basic/non-skill) | `0.0` (preserved) |
+| 207 | `female_hero_weiqing_jump_attack_01` | 360 | 0 | none (basic/non-skill) | `0.0` (preserved) |
+| 210 | `female_hero_weiqing_attack_01_copy_01` | 90 | 0 | none (basic/non-skill) | `0.0` (preserved) |
+| 211 | `female_hero_weiqing_jump_attack_01_extend_01_copy_01` | 90 | 0 | none (basic/non-skill) | `0.0` (preserved) |
+| 212 | `female_hero_weiqing_attack_01_extend_01_copy_01` | 90 | 0 | none (basic/non-skill) | `0.0` (preserved) |
+| 213 | `female_hero_weiqing_uniqueskill_01` | 90 | 0 | `"uniqueskill"` | `10.0` |
+| 214 | `female_hero_weiqing_jump_uniqueskill_01` | 90 | 0 | `"uniqueskill"` | `10.0` |
+| 217 | `female_hero_weiqing_uniqueskill_01_copy_01` | 90 | 0 | `"uniqueskill"` | `10.0` |
+| 218 | `female_hero_weiqing_jump_uniqueskill_01_copy_01` | 90 | 0 | `"uniqueskill"` | `10.0` |
+| 222 | `male_hero_hadi_attack_01_branch_01` | 90 | 0 | none (basic/non-skill) | `0.0` (preserved) |
+| 223 | `male_hero_hadi_jump_attack_01_branch_01` | 90 | 0 | none (basic/non-skill) | `0.0` (preserved) |
+| 224 | `male_hero_hadi_uniqueskill_01` | 90 | 0 | `"uniqueskill"` | `10.0` |
+| 225 | `male_hero_hadi_jump_uniqueskill_01` | 90 | 0 | `"uniqueskill"` | `10.0` |
+| 226 | `male_hero_hadi_uniqueskill_01_branch_01` | 90 | 0 | `"uniqueskill"` | `10.0` |
+| 227 | `male_hero_hadi_jump_uniqueskill_01_branch_01` | 90 | 0 | `"uniqueskill"` | `10.0` |
+| 228 | `male_hero_hadi_uniqueskill_01_branch_02` | 90 | 0 | `"uniqueskill"` | `10.0` |
+| 229 | `male_hero_hadi_jump_uniqueskill_01_branch_02` | 90 | 0 | `"uniqueskill"` | `10.0` |
+| 244 | `male_hero_zhangqiling_attack_01_branch_01_extend_03` | 90 | 0 | none (basic/non-skill) | `0.0` (preserved) |
+| 245 | `male_hero_zhangqiling_attack_01_branch_01_extend_01` | 90 | 0 | none (basic/non-skill) | `0.0` (preserved) |
+| 246 | `male_hero_zhangqiling_jump_uniqueskill_01` | 90 | 0 | `"uniqueskill"` | `10.0` |
+| 247 | `male_hero_zhangqiling_uniqueskill_01` | 90 | 0 | `"uniqueskill"` | `10.0` |
+| 248 | `male_hero_zhangqiling_jump_uniqueskill_01_branch_01` | 90 | 0 | `"uniqueskill"` | `10.0` |
+| 249 | `male_hero_zhangqiling_uniqueskill_01_branch_01` | 90 | 0 | `"uniqueskill"` | `10.0` |
+
+
