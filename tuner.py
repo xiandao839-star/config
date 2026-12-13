@@ -42,12 +42,46 @@ RANGE_SECTION_KEYS: frozenset[tuple[str, str]] = frozenset(
     }
 )
 
-SUPER_RANGE_MULT = 1.40
-SUPER_ANGLE_DEG = 360.0
-SUPER_WINDOW_START_THRESHOLD = 0.12
-SUPER_WINDOW_START_DELTA = 0.05
-SUPER_WINDOW_START_MIN = 0.05
-SUPER_WINDOW_END_DELTA = 0.08
+BEAST_MIN_CHASE_RANGE_LO = 10.0
+BEAST_MIN_CHASE_RANGE_HI = 15.0
+BEAST_MIN_CHARGE_SEC = "0.550000"
+BEAST_MAX_CHARGE_SEC = "1.550000"
+BEAST_RESERVE_STAMINA = "0.280000"
+BEAST_HEAD_POS = "1"
+BEAST_SMOOTH_VALUE = "3.500000"
+BEAST_SPEED_VALUE = "25.000000"
+
+
+@dataclass(frozen=True)
+class BinaryPresetParams:
+    label: str
+    range_mult: float
+    angle_deg: float
+    ws_threshold: float
+    ws_delta: float
+    ws_min: float
+    we_delta: float
+
+
+SUPER_BINARY_PRESET = BinaryPresetParams(
+    label="super-preset",
+    range_mult=1.40,
+    angle_deg=360.0,
+    ws_threshold=0.12,
+    ws_delta=0.05,
+    ws_min=0.05,
+    we_delta=0.08,
+)
+
+BEAST_RANGED_BINARY_PRESET = BinaryPresetParams(
+    label="beast-ranged",
+    range_mult=1.35,
+    angle_deg=360.0,
+    ws_threshold=0.12,
+    ws_delta=0.04,
+    ws_min=0.05,
+    we_delta=0.07,
+)
 
 
 @dataclass(frozen=True)
@@ -199,7 +233,7 @@ class BinaryTable:
                     delays_updated += 1
         return ranges_updated, delays_updated
 
-    def apply_super_preset(self) -> tuple[int, int, int, int]:
+    def apply_preset(self, params: BinaryPresetParams) -> tuple[int, int, int, int]:
         ranges_updated = 0
         angles_updated = 0
         delays_zeroed = 0
@@ -208,12 +242,12 @@ class BinaryTable:
             r_slot = rec.get_raw_slot(self.schema.range_index)
             if rec.is_valid_positive_float(r_slot):
                 orig_r = rec.get_float(self.schema.range_index)
-                rec.set_float(self.schema.range_index, orig_r * SUPER_RANGE_MULT)
+                rec.set_float(self.schema.range_index, orig_r * params.range_mult)
                 ranges_updated += 1
 
             orig_ang = rec.get_float(self.schema.angle_index)
-            rec.set_float(self.schema.angle_index, SUPER_ANGLE_DEG)
-            if orig_ang != SUPER_ANGLE_DEG:
+            rec.set_float(self.schema.angle_index, params.angle_deg)
+            if orig_ang != params.angle_deg:
                 angles_updated += 1
 
             d_slot = rec.get_raw_slot(self.schema.delay_index)
@@ -226,13 +260,13 @@ class BinaryTable:
                 and self.schema.window_end_index is not None
             ):
                 ws = rec.get_float(self.schema.window_start_index)
-                if ws > SUPER_WINDOW_START_THRESHOLD:
+                if ws > params.ws_threshold:
                     rec.set_float(
                         self.schema.window_start_index,
-                        max(SUPER_WINDOW_START_MIN, ws - SUPER_WINDOW_START_DELTA),
+                        max(params.ws_min, ws - params.ws_delta),
                     )
                 we = rec.get_float(self.schema.window_end_index)
-                rec.set_float(self.schema.window_end_index, we + SUPER_WINDOW_END_DELTA)
+                rec.set_float(self.schema.window_end_index, we + params.we_delta)
                 windows_adjusted += 1
 
         return ranges_updated, angles_updated, delays_zeroed, windows_adjusted
@@ -272,16 +306,23 @@ class ConfigEntry:
 
 
 class ConfigDocument:
-    def __init__(self, entries: list[ConfigEntry], trailing_newline: bool) -> None:
+    def __init__(
+        self,
+        entries: list[ConfigEntry],
+        trailing_newlines: int,
+        decoded_len: int,
+    ) -> None:
         self.entries = entries
-        self.trailing_newline = trailing_newline
+        self.trailing_newlines = trailing_newlines
+        self.decoded_len = decoded_len
 
     @classmethod
     def parse(cls, raw_bytes: bytes) -> ConfigDocument:
         decoded_bytes = base64.b64decode(raw_bytes, validate=True)
         text = decoded_bytes.decode("gb18030")
-        trailing_newline = text.endswith("\n")
-        lines = text.splitlines()
+        stripped = text.rstrip("\n")
+        trailing_newlines = len(text) - len(stripped)
+        lines = stripped.split("\n") if stripped else []
 
         entries: list[ConfigEntry] = []
         current_section = ""
@@ -301,20 +342,24 @@ class ConfigDocument:
                 )
             else:
                 entries.append(ConfigEntry(section=current_section, raw_line=line))
-        return cls(entries=entries, trailing_newline=trailing_newline)
+        return cls(
+            entries=entries,
+            trailing_newlines=trailing_newlines,
+            decoded_len=len(decoded_bytes),
+        )
 
-    def serialize(self) -> bytes:
+    def to_gb_bytes(self) -> bytes:
         rendered_lines: list[str] = []
         for entry in self.entries:
             if entry.key is not None and entry.value is not None:
                 rendered_lines.append(f"{entry.key}={entry.value}")
             else:
                 rendered_lines.append(entry.raw_line)
-        text = "\n".join(rendered_lines)
-        if self.trailing_newline:
-            text += "\n"
-        encoded_gb = text.encode("gb18030")
-        return base64.b64encode(encoded_gb)
+        text = "\n".join(rendered_lines) + ("\n" * self.trailing_newlines)
+        return text.encode("gb18030")
+
+    def serialize(self) -> bytes:
+        return base64.b64encode(self.to_gb_bytes())
 
     @staticmethod
     def is_delay_key(section: str, key: str) -> bool:
@@ -375,10 +420,90 @@ class ConfigDocument:
                 probs_updated += 1
             elif self.is_range_key(entry.section, entry.key):
                 val = float(entry.value)
-                entry.value = f"{val * SUPER_RANGE_MULT:.6f}"
+                entry.value = f"{val * SUPER_BINARY_PRESET.range_mult:.6f}"
                 if val != 0.0:
                     ranges_updated += 1
         return delays_zeroed, angles_updated, probs_updated, ranges_updated
+
+    def apply_beast_ranged(self, preserve_byte_length: bool = True) -> dict[str, int]:
+        stats = {
+            "delays_zeroed": 0,
+            "angles": 0,
+            "probs": 0,
+            "ranges": 0,
+            "charge_bounds": 0,
+            "stamina": 0,
+            "aim_toggles": 0,
+            "aim_pos": 0,
+            "smooth": 0,
+            "speed": 0,
+            "ranged_toggles": 0,
+            "min_chase": 0,
+        }
+        for entry in self.entries:
+            if entry.key is None or entry.value is None:
+                continue
+            sec = entry.section
+            key = entry.key
+
+            if sec == "博弈" and key == "最小蓄力时间":
+                entry.value = BEAST_MIN_CHARGE_SEC
+                stats["charge_bounds"] += 1
+            elif sec == "博弈" and key == "最大蓄力时间":
+                entry.value = BEAST_MAX_CHARGE_SEC
+                stats["charge_bounds"] += 1
+            elif sec == "追击状态" and key == "保留精力":
+                entry.value = BEAST_RESERVE_STAMINA
+                stats["stamina"] += 1
+            elif self.is_delay_key(sec, key):
+                entry.value = "0.000000"
+                stats["delays_zeroed"] += 1
+            elif self.is_parry_angle_key(sec, key):
+                entry.value = "360.000000"
+                stats["angles"] += 1
+            elif self.is_probability_key(key):
+                entry.value = "1.000000"
+                stats["probs"] += 1
+            elif self.is_range_key(sec, key):
+                val = float(entry.value)
+                entry.value = f"{val * BEAST_RANGED_BINARY_PRESET.range_mult:.6f}"
+                if val != 0.0:
+                    stats["ranges"] += 1
+            elif sec.isdigit():
+                if key in ("aim", "predict"):
+                    entry.value = "true"
+                    stats["aim_toggles"] += 1
+                elif key == "aim_pos":
+                    entry.value = BEAST_HEAD_POS
+                    stats["aim_pos"] += 1
+                elif key in ("smooth_x", "smooth_y"):
+                    entry.value = BEAST_SMOOTH_VALUE
+                    stats["smooth"] += 1
+                elif key in ("speed_x", "speed_y"):
+                    entry.value = BEAST_SPEED_VALUE
+                    stats["speed"] += 1
+            elif sec == "自瞄" and key in ("判断技能", "判断远程", "总开关"):
+                entry.value = "true"
+                stats["ranged_toggles"] += 1
+            elif sec == "追击" and key in ("开关", "追击攻击"):
+                entry.value = "true"
+                stats["ranged_toggles"] += 1
+            elif sec == "追击" and key == "最小追击距离":
+                clamped = min(
+                    BEAST_MIN_CHASE_RANGE_HI,
+                    max(BEAST_MIN_CHASE_RANGE_LO, float(entry.value)),
+                )
+                entry.value = f"{clamped:.6f}"
+                stats["min_chase"] += 1
+            elif sec == "连招" and key == "枪斗术":
+                entry.value = "true"
+                stats["ranged_toggles"] += 1
+
+        if preserve_byte_length:
+            cur_len = len(self.to_gb_bytes())
+            if cur_len < self.decoded_len:
+                self.trailing_newlines += self.decoded_len - cur_len
+        return stats
 
 
 def sha256_bytes(data: bytes) -> str:
@@ -439,6 +564,115 @@ def verify_style_preserved(input_dir: Path, output_dir: Path) -> None:
         f"[PASS] tuned Style.bin: {len(out_style_raw)} bytes, "
         f"rgba_vectors={len(out_style_tbl.colors)}, exact_preserved=True"
     )
+
+
+def verify_binary_preset_outputs(
+    input_dir: Path,
+    output_dir: Path,
+    params: BinaryPresetParams,
+) -> None:
+    for schema in BINARY_SCHEMAS:
+        in_path = input_dir / schema.filename
+        out_path = output_dir / schema.filename
+        if not out_path.is_file():
+            raise FileNotFoundError(f"Missing tuned file: {out_path}")
+
+        in_raw = in_path.read_bytes()
+        out_raw = out_path.read_bytes()
+        if len(in_raw) != len(out_raw):
+            raise AssertionError(
+                f"{schema.filename}: byte length mismatch {len(in_raw)} -> {len(out_raw)}"
+            )
+        if (len(out_raw) - 4) % schema.record_stride != 0:
+            raise AssertionError(f"{schema.filename}: alignment/stride check failed")
+
+        in_tbl = BinaryTable.parse(in_raw, schema)
+        out_tbl = BinaryTable.parse(out_raw, schema)
+        if in_tbl.count != out_tbl.count:
+            raise AssertionError(f"{schema.filename}: count mismatch {in_tbl.count} -> {out_tbl.count}")
+
+        num_slots = (schema.record_stride - schema.str_bytes) // 4
+        range_checked = 0
+        angle_checked = 0
+        delay_checked = 0
+        windows_checked = 0
+        artifacts_preserved = 0
+
+        for idx, (orig_rec, tuned_rec) in enumerate(zip(in_tbl.records, out_tbl.records)):
+            if orig_rec.raw_name_buf != tuned_rec.raw_name_buf:
+                raise AssertionError(
+                    f"{schema.filename}[{idx}] UTF-16LE name buffer altered"
+                )
+            for slot in range(num_slots):
+                in_slot = orig_rec.get_raw_slot(slot)
+                out_slot = tuned_rec.get_raw_slot(slot)
+                if slot == schema.range_index:
+                    if BinaryRecord.is_valid_positive_float(in_slot):
+                        expected = float32_roundtrip(orig_rec.get_float(slot) * params.range_mult)
+                        actual = tuned_rec.get_float(slot)
+                        if not math.isclose(actual, expected, rel_tol=1e-6, abs_tol=1e-6):
+                            raise AssertionError(
+                                f"{schema.filename}[{idx}] range mismatch: {actual} != {expected}"
+                            )
+                        range_checked += 1
+                    elif in_slot != out_slot:
+                        raise AssertionError(
+                            f"{schema.filename}[{idx}] zero/sentinel range slot changed"
+                        )
+                elif slot == schema.angle_index:
+                    actual = tuned_rec.get_float(slot)
+                    if actual != params.angle_deg:
+                        raise AssertionError(
+                            f"{schema.filename}[{idx}] angle mismatch: {actual} != {params.angle_deg}"
+                        )
+                    angle_checked += 1
+                elif slot == schema.delay_index:
+                    if BinaryRecord.is_valid_positive_float(in_slot):
+                        actual = tuned_rec.get_float(slot)
+                        if actual != 0.0:
+                            raise AssertionError(
+                                f"{schema.filename}[{idx}] delayMs not zeroed: {actual}"
+                            )
+                        delay_checked += 1
+                    else:
+                        if in_slot != out_slot:
+                            raise AssertionError(
+                                f"{schema.filename}[{idx}] zero/artifact delay slot altered"
+                            )
+                        if orig_rec.get_uint32(slot) != 0:
+                            artifacts_preserved += 1
+                elif slot == schema.window_start_index:
+                    orig_ws = orig_rec.get_float(slot)
+                    expected_ws = (
+                        float32_roundtrip(max(params.ws_min, orig_ws - params.ws_delta))
+                        if orig_ws > params.ws_threshold
+                        else orig_ws
+                    )
+                    actual_ws = tuned_rec.get_float(slot)
+                    if not math.isclose(actual_ws, expected_ws, rel_tol=1e-6, abs_tol=1e-6):
+                        raise AssertionError(
+                            f"{schema.filename}[{idx}] windowStart mismatch: {actual_ws} != {expected_ws}"
+                        )
+                    windows_checked += 1
+                elif slot == schema.window_end_index:
+                    orig_we = orig_rec.get_float(slot)
+                    expected_we = float32_roundtrip(orig_we + params.we_delta)
+                    actual_we = tuned_rec.get_float(slot)
+                    if not math.isclose(actual_we, expected_we, rel_tol=1e-6, abs_tol=1e-6):
+                        raise AssertionError(
+                            f"{schema.filename}[{idx}] windowEnd mismatch: {actual_we} != {expected_we}"
+                        )
+                else:
+                    if in_slot != out_slot:
+                        raise AssertionError(
+                            f"{schema.filename}[{idx}] preserved slot {slot} modified"
+                        )
+
+        print(
+            f"[PASS] {params.label} {schema.filename}: {len(out_raw)} bytes, records={out_tbl.count}, "
+            f"ranges={range_checked}, angles={angle_checked}, delays_zeroed={delay_checked}, "
+            f"windows={windows_checked}, artifacts_preserved={artifacts_preserved}"
+        )
 
 
 def verify_tuned_outputs(
@@ -638,7 +872,7 @@ def verify_super_preset_outputs(input_dir: Path, output_dir: Path) -> None:
                 )
             probs_checked += 1
         elif ConfigDocument.is_range_key(orig.section, orig.key):
-            expected = f"{float(orig.value) * SUPER_RANGE_MULT:.6f}"
+            expected = f"{float(orig.value) * SUPER_BINARY_PRESET.range_mult:.6f}"
             if tuned.value != expected:
                 raise AssertionError(
                     f"config.cfg [{orig.section}] {orig.key}: got {tuned.value}, expected {expected}"
@@ -655,111 +889,106 @@ def verify_super_preset_outputs(input_dir: Path, output_dir: Path) -> None:
         f"delays={delays_checked}, parry_angles={angles_checked}, probs={probs_checked}, ranges={ranges_checked}"
     )
 
-    for schema in BINARY_SCHEMAS:
-        in_path = input_dir / schema.filename
-        out_path = output_dir / schema.filename
-        if not out_path.is_file():
-            raise FileNotFoundError(f"Missing tuned file: {out_path}")
+    verify_binary_preset_outputs(input_dir, output_dir, SUPER_BINARY_PRESET)
+    verify_style_preserved(input_dir, output_dir)
 
-        in_raw = in_path.read_bytes()
-        out_raw = out_path.read_bytes()
-        if len(in_raw) != len(out_raw):
-            raise AssertionError(
-                f"{schema.filename}: byte length mismatch {len(in_raw)} -> {len(out_raw)}"
-            )
-        if (len(out_raw) - 4) % schema.record_stride != 0:
-            raise AssertionError(f"{schema.filename}: alignment/stride check failed")
 
-        in_tbl = BinaryTable.parse(in_raw, schema)
-        out_tbl = BinaryTable.parse(out_raw, schema)
-        if in_tbl.count != out_tbl.count:
-            raise AssertionError(f"{schema.filename}: count mismatch {in_tbl.count} -> {out_tbl.count}")
+def verify_beast_ranged_outputs(input_dir: Path, output_dir: Path) -> None:
+    in_cfg_path = input_dir / "config.cfg"
+    out_cfg_path = output_dir / "config.cfg"
+    if not out_cfg_path.is_file():
+        raise FileNotFoundError(f"Missing tuned file: {out_cfg_path}")
 
-        num_slots = (schema.record_stride - schema.str_bytes) // 4
-        range_checked = 0
-        angle_checked = 0
-        delay_checked = 0
-        windows_checked = 0
-        artifacts_preserved = 0
+    in_cfg_raw = in_cfg_path.read_bytes()
+    out_cfg_raw = out_cfg_path.read_bytes()
+    in_cfg = ConfigDocument.parse(in_cfg_raw)
+    out_cfg = ConfigDocument.parse(out_cfg_raw)
 
-        for idx, (orig_rec, tuned_rec) in enumerate(zip(in_tbl.records, out_tbl.records)):
-            if orig_rec.raw_name_buf != tuned_rec.raw_name_buf:
-                raise AssertionError(
-                    f"{schema.filename}[{idx}] UTF-16LE name buffer altered"
-                )
-            for slot in range(num_slots):
-                in_slot = orig_rec.get_raw_slot(slot)
-                out_slot = tuned_rec.get_raw_slot(slot)
-                if slot == schema.range_index:
-                    if BinaryRecord.is_valid_positive_float(in_slot):
-                        expected = float32_roundtrip(orig_rec.get_float(slot) * SUPER_RANGE_MULT)
-                        actual = tuned_rec.get_float(slot)
-                        if not math.isclose(actual, expected, rel_tol=1e-6, abs_tol=1e-6):
-                            raise AssertionError(
-                                f"{schema.filename}[{idx}] range mismatch: {actual} != {expected}"
-                            )
-                        range_checked += 1
-                    elif in_slot != out_slot:
-                        raise AssertionError(
-                            f"{schema.filename}[{idx}] zero/sentinel range slot changed"
-                        )
-                elif slot == schema.angle_index:
-                    actual = tuned_rec.get_float(slot)
-                    if actual != SUPER_ANGLE_DEG:
-                        raise AssertionError(
-                            f"{schema.filename}[{idx}] angle mismatch: {actual} != {SUPER_ANGLE_DEG}"
-                        )
-                    angle_checked += 1
-                elif slot == schema.delay_index:
-                    if BinaryRecord.is_valid_positive_float(in_slot):
-                        actual = tuned_rec.get_float(slot)
-                        if actual != 0.0:
-                            raise AssertionError(
-                                f"{schema.filename}[{idx}] delayMs not zeroed: {actual}"
-                            )
-                        delay_checked += 1
-                    else:
-                        if in_slot != out_slot:
-                            raise AssertionError(
-                                f"{schema.filename}[{idx}] zero/artifact delay slot altered"
-                            )
-                        if orig_rec.get_uint32(slot) != 0:
-                            artifacts_preserved += 1
-                elif slot == schema.window_start_index:
-                    orig_ws = orig_rec.get_float(slot)
-                    expected_ws = (
-                        float32_roundtrip(
-                            max(SUPER_WINDOW_START_MIN, orig_ws - SUPER_WINDOW_START_DELTA)
-                        )
-                        if orig_ws > SUPER_WINDOW_START_THRESHOLD
-                        else orig_ws
-                    )
-                    actual_ws = tuned_rec.get_float(slot)
-                    if not math.isclose(actual_ws, expected_ws, rel_tol=1e-6, abs_tol=1e-6):
-                        raise AssertionError(
-                            f"{schema.filename}[{idx}] windowStart mismatch: {actual_ws} != {expected_ws}"
-                        )
-                    windows_checked += 1
-                elif slot == schema.window_end_index:
-                    orig_we = orig_rec.get_float(slot)
-                    expected_we = float32_roundtrip(orig_we + SUPER_WINDOW_END_DELTA)
-                    actual_we = tuned_rec.get_float(slot)
-                    if not math.isclose(actual_we, expected_we, rel_tol=1e-6, abs_tol=1e-6):
-                        raise AssertionError(
-                            f"{schema.filename}[{idx}] windowEnd mismatch: {actual_we} != {expected_we}"
-                        )
-                else:
-                    if in_slot != out_slot:
-                        raise AssertionError(
-                            f"{schema.filename}[{idx}] preserved slot {slot} modified"
-                        )
-
-        print(
-            f"[PASS] super-preset {schema.filename}: {len(out_raw)} bytes, records={out_tbl.count}, "
-            f"ranges={range_checked}, angles={angle_checked}, delays_zeroed={delay_checked}, "
-            f"windows={windows_checked}, artifacts_preserved={artifacts_preserved}"
+    expected_cfg = ConfigDocument.parse(in_cfg_raw)
+    expected_cfg.apply_beast_ranged(preserve_byte_length=True)
+    expected_cfg_raw = expected_cfg.serialize()
+    if out_cfg_raw != expected_cfg_raw:
+        raise AssertionError(
+            f"config.cfg beast-ranged mismatch: {len(out_cfg_raw)} bytes != expected {len(expected_cfg_raw)} bytes"
+        )
+    if len(out_cfg_raw) != len(in_cfg_raw):
+        raise AssertionError(
+            f"config.cfg byte length mismatch: {len(out_cfg_raw)} != {len(in_cfg_raw)}"
+        )
+    if len(in_cfg.entries) != len(out_cfg.entries):
+        raise AssertionError(
+            f"config.cfg line count changed: {len(in_cfg.entries)} -> {len(out_cfg.entries)}"
         )
 
+    checked = {"delays": 0, "angles": 0, "probs": 0, "ranges": 0, "tracking": 0}
+    for idx, (orig, tuned) in enumerate(zip(in_cfg.entries, out_cfg.entries), 1):
+        if orig.section != tuned.section or orig.key != tuned.key:
+            raise AssertionError(f"config.cfg line {idx} key/section mismatch")
+        if orig.key is None:
+            if orig.raw_line != tuned.raw_line:
+                raise AssertionError(f"config.cfg line {idx} header mismatch")
+            continue
+        assert orig.value is not None and tuned.value is not None
+        sec = orig.section
+        key = orig.key
+
+        if sec == "博弈" and key == "最小蓄力时间":
+            assert tuned.value == BEAST_MIN_CHARGE_SEC
+        elif sec == "博弈" and key == "最大蓄力时间":
+            assert tuned.value == BEAST_MAX_CHARGE_SEC
+        elif sec == "追击状态" and key == "保留精力":
+            assert tuned.value == BEAST_RESERVE_STAMINA
+        elif ConfigDocument.is_delay_key(sec, key):
+            assert tuned.value == "0.000000"
+            checked["delays"] += 1
+        elif ConfigDocument.is_parry_angle_key(sec, key):
+            assert tuned.value == "360.000000"
+            checked["angles"] += 1
+        elif ConfigDocument.is_probability_key(key):
+            assert tuned.value == "1.000000"
+            checked["probs"] += 1
+        elif ConfigDocument.is_range_key(sec, key):
+            expected = f"{float(orig.value) * BEAST_RANGED_BINARY_PRESET.range_mult:.6f}"
+            assert tuned.value == expected
+            checked["ranges"] += 1
+        elif sec.isdigit() and key in ("aim", "predict"):
+            assert tuned.value == "true"
+            checked["tracking"] += 1
+        elif sec.isdigit() and key == "aim_pos":
+            assert tuned.value == BEAST_HEAD_POS
+            checked["tracking"] += 1
+        elif sec.isdigit() and key in ("smooth_x", "smooth_y"):
+            assert tuned.value == BEAST_SMOOTH_VALUE
+            checked["tracking"] += 1
+        elif sec.isdigit() and key in ("speed_x", "speed_y"):
+            assert tuned.value == BEAST_SPEED_VALUE
+            checked["tracking"] += 1
+        elif sec == "自瞄" and key in ("判断技能", "判断远程", "总开关"):
+            assert tuned.value == "true"
+            checked["tracking"] += 1
+        elif sec == "追击" and key in ("开关", "追击攻击"):
+            assert tuned.value == "true"
+            checked["tracking"] += 1
+        elif sec == "追击" and key == "最小追击距离":
+            val = float(tuned.value)
+            assert BEAST_MIN_CHASE_RANGE_LO <= val <= BEAST_MIN_CHASE_RANGE_HI
+            checked["tracking"] += 1
+        elif sec == "连招" and key == "枪斗术":
+            assert tuned.value == "true"
+            checked["tracking"] += 1
+        elif orig.value != tuned.value:
+            raise AssertionError(
+                f"config.cfg unexpected change at [{sec}] {key}: {orig.value} -> {tuned.value}"
+            )
+
+    print(
+        f"[PASS] beast-ranged config.cfg: {len(out_cfg_raw)} bytes (delta=0, "
+        f"trailing_nl={out_cfg.trailing_newlines}), delays={checked['delays']}, "
+        f"angles={checked['angles']}, probs={checked['probs']}, ranges={checked['ranges']}, "
+        f"tracking={checked['tracking']}"
+    )
+
+    verify_binary_preset_outputs(input_dir, output_dir, BEAST_RANGED_BINARY_PRESET)
     verify_style_preserved(input_dir, output_dir)
 
 
@@ -818,7 +1047,7 @@ def generate_super_preset_output(input_dir: Path, output_dir: Path) -> None:
     for schema in BINARY_SCHEMAS:
         raw = (input_dir / schema.filename).read_bytes()
         table = BinaryTable.parse(raw, schema)
-        br_cnt, ba_cnt, bd_cnt, bw_cnt = table.apply_super_preset()
+        br_cnt, ba_cnt, bd_cnt, bw_cnt = table.apply_preset(SUPER_BINARY_PRESET)
         out_bytes = table.serialize()
         (output_dir / schema.filename).write_bytes(out_bytes)
         print(
@@ -837,14 +1066,62 @@ def generate_super_preset_output(input_dir: Path, output_dir: Path) -> None:
     )
 
 
-def detect_super_preset(input_dir: Path, output_dir: Path) -> bool:
+def generate_beast_ranged_output(input_dir: Path, output_dir: Path) -> None:
+    output_dir.mkdir(parents=True, exist_ok=True)
+
+    cfg_raw = (input_dir / "config.cfg").read_bytes()
+    cfg_doc = ConfigDocument.parse(cfg_raw)
+    stats = cfg_doc.apply_beast_ranged(preserve_byte_length=True)
+    cfg_out = cfg_doc.serialize()
+    (output_dir / "config.cfg").write_bytes(cfg_out)
+    print(
+        f"[WRITE] {output_dir / 'config.cfg'} (beast-ranged): {len(cfg_out)} bytes "
+        f"(delays_zeroed={stats['delays_zeroed']}, angles={stats['angles']}, probs={stats['probs']}, "
+        f"ranges={stats['ranges']}, aim_pos={stats['aim_pos']}, smooth={stats['smooth']}, speed={stats['speed']})"
+    )
+
+    for schema in BINARY_SCHEMAS:
+        raw = (input_dir / schema.filename).read_bytes()
+        table = BinaryTable.parse(raw, schema)
+        br_cnt, ba_cnt, bd_cnt, bw_cnt = table.apply_preset(BEAST_RANGED_BINARY_PRESET)
+        out_bytes = table.serialize()
+        (output_dir / schema.filename).write_bytes(out_bytes)
+        print(
+            f"[WRITE] {output_dir / schema.filename} (beast-ranged): {len(out_bytes)} bytes "
+            f"(records={table.count}, ranges={br_cnt}, angles={ba_cnt}, "
+            f"delays_zeroed={bd_cnt}, windows={bw_cnt})"
+        )
+
+    style_raw = (input_dir / "Style.bin").read_bytes()
+    style_tbl = StyleTable.parse(style_raw)
+    style_out = style_tbl.serialize()
+    (output_dir / "Style.bin").write_bytes(style_out)
+    print(
+        f"[WRITE] {output_dir / 'Style.bin'} (beast-ranged): {len(style_out)} bytes "
+        f"(rgba_vectors={len(style_tbl.colors)}, preserved=True)"
+    )
+
+
+def detect_preset_mode(input_dir: Path, output_dir: Path) -> str:
     in_cfg_path = input_dir / "config.cfg"
     out_cfg_path = output_dir / "config.cfg"
     if not in_cfg_path.is_file() or not out_cfg_path.is_file():
-        return False
-    expected_super = ConfigDocument.parse(in_cfg_path.read_bytes())
-    expected_super.apply_super_preset()
-    return out_cfg_path.read_bytes() == expected_super.serialize()
+        return "standard"
+
+    in_cfg_raw = in_cfg_path.read_bytes()
+    out_cfg_raw = out_cfg_path.read_bytes()
+
+    beast_cfg = ConfigDocument.parse(in_cfg_raw)
+    beast_cfg.apply_beast_ranged(preserve_byte_length=True)
+    if out_cfg_raw == beast_cfg.serialize():
+        return "beast-ranged"
+
+    super_cfg = ConfigDocument.parse(in_cfg_raw)
+    super_cfg.apply_super_preset()
+    if out_cfg_raw == super_cfg.serialize():
+        return "super-preset"
+
+    return "standard"
 
 
 def build_arg_parser() -> argparse.ArgumentParser:
@@ -887,6 +1164,14 @@ def build_arg_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--beast-ranged",
+        action="store_true",
+        help=(
+            "Apply hybrid beast-ranged preset: close-quarters charge/defense tuning, "
+            "1.35x ranges, 360.0 degree bounds, head-bone aim_pos=1, rapid lock-on tracking"
+        ),
+    )
+    parser.add_argument(
         "--verify",
         action="store_true",
         help="Verify lossless round-trip serialization and validate tuned_output/ structural integrity",
@@ -899,8 +1184,10 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     explicit_scales = args.delay_scale is not None or args.range_mult is not None
-    if args.super_preset and explicit_scales:
-        parser.error("--super-preset cannot be combined with --delay-scale or --range-mult")
+    if args.super_preset and args.beast_ranged:
+        parser.error("--super-preset and --beast-ranged are mutually exclusive")
+    if (args.super_preset or args.beast_ranged) and explicit_scales:
+        parser.error("--super-preset / --beast-ranged cannot be combined with --delay-scale or --range-mult")
 
     delay_scale = 0.25 if args.delay_scale is None else args.delay_scale
     range_mult = 1.25 if args.range_mult is None else args.range_mult
@@ -912,10 +1199,18 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.verify:
         verify_roundtrip(args.input_dir)
-        use_super = args.super_preset or (
-            not explicit_scales and detect_super_preset(args.input_dir, args.output_dir)
-        )
-        if use_super:
+        if args.beast_ranged:
+            mode = "beast-ranged"
+        elif args.super_preset:
+            mode = "super-preset"
+        elif explicit_scales:
+            mode = "standard"
+        else:
+            mode = detect_preset_mode(args.input_dir, args.output_dir)
+
+        if mode == "beast-ranged":
+            verify_beast_ranged_outputs(input_dir=args.input_dir, output_dir=args.output_dir)
+        elif mode == "super-preset":
             verify_super_preset_outputs(input_dir=args.input_dir, output_dir=args.output_dir)
         else:
             verify_tuned_outputs(
@@ -925,6 +1220,10 @@ def main(argv: list[str] | None = None) -> int:
                 range_mult=range_mult,
             )
         print("[OK] All schema integrity checks passed.")
+        return 0
+
+    if args.beast_ranged:
+        generate_beast_ranged_output(input_dir=args.input_dir, output_dir=args.output_dir)
         return 0
 
     if args.super_preset:

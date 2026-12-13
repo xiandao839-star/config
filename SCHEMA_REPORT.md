@@ -62,8 +62,32 @@ This report documents the observed file formats, encodings, byte offsets, record
 | Window Duration | `[博弈]` | `最小蓄力时间`, `最大蓄力时间` | `float` (s) | `1.320000`, `1.320000` | Charge hold bounds (preserved) |
 | Lead / Smoothing / Speed | `[0]`, `[104]`, `[108]`–`[113]` | `predict_time`, `predict_value`, `smooth_x/y`, `speed_x/y` | `float` | `0.000000`–`0.105000`, `0.0`–`1.04`, `15.0`–`50.0`, `5.0`–`10.0` | Prediction & cursor response weights (preserved) |
 | Weights / Probabilities | `[拟人]`, `[振刀]`, `[追击状态]` | `*概率`, `1.0*`, `2.0*`, `保留精力` | `float` | `0.310000`–`2.000000` | Decision weights & stamina reserve (preserved) |
-| Angular Limits | `[振刀]` | `角度限制` | `float` (deg) | `100.459999` | Angular sector bound (preserved) |
-| Record / Preset IDs & Keys | `[0]..[113]`, `[热键]`, `[游戏按键]`, hardware sections | `aim_key`, `aim_pos`, `Port`, `UUID`, etc. | `int` / `str` | `0`, `1`, `162`, `5120`, `5F3A5C53`, etc. | Identifiers, keycodes, device settings (preserved) |
+| Angular Limits | `[振刀]` | `角度限制` | `float` (deg) | `100.459999` | Angular sector bound (preserved in default mode; `360.000000` in `--super-preset` / `--beast-ranged`) |
+| Record / Preset IDs & Keys | `[0]..[113]`, `[热键]`, `[游戏按键]`, hardware sections | `aim_key`, `aim_pos`, `Port`, `UUID`, etc. | `int` / `str` | `0`, `1`, `162`, `5120`, `5F3A5C53`, etc. | Identifiers, keycodes, device settings |
+
+### 2.4 Ranged Engagement, Tracking, Head-Priority & Combat Toggles (40-Section Inspection)
+
+Inspection of all 40 sections (`[0]`, `[104]`, `[108]`–`[113]`, `[自瞄]`, `[博弈]`, `[振刀]`, `[白刀]`, `[追击]`, `[追击状态]`, `[连招]`, etc.; note `[Activator]` is absent from this 40-section `config.cfg`) uncovered the following ranged, tracking, and engagement parameters used by `--beast-ranged`:
+
+| Section(s) | Key | Type | Baseline Value(s) | Role & `--beast-ranged` Target |
+| :--- | :--- | :--- | :--- | :--- |
+| `[0]`, `[104]`, `[108]`–`[113]` | `aim` | `bool` | `true` (all 8) | Per-weapon aim assist enable (`true`) |
+| `[0]`, `[104]`, `[108]`–`[113]` | `predict` | `bool` | `true` (all 8) | Projectile lead prediction toggle (`true`) |
+| `[0]`, `[104]`, `[108]`–`[113]` | `aim_pos` | `int` | `1` (`[0],[110]–[112]`), `0` (`[104],[108],[113]`), `2` (`[109]`) | Bone target priority index (`1` = head priority across all 8 profiles) |
+| `[0]`, `[104]`, `[108]`–`[113]` | `smooth_x`, `smooth_y` | `float` | `15.000000`–`50.000000` | Tracking smoothing (`3.500000` for rapid lock-on) |
+| `[0]`, `[104]`, `[108]`–`[113]` | `speed_x`, `speed_y` | `float` | `5.000000`–`10.000000` | Tracking cursor speed (`25.000000`) |
+| `[0]`, `[104]`, `[108]`–`[113]` | `predict_time`, `predict_value` | `float` | `0.000000`–`0.105000`, `0.000000`–`1.040000` | Ballistic lead time (s) and velocity scale |
+| `[自瞄]` | `总开关`, `判断技能`, `判断远程`, `显示范围` | `bool` | `true` | Master aimbot, skill check, ranged engagement check, FOV overlay (`true`) |
+| `[自瞄]` | `自瞄范围` | `float` | `193.800003` | Global aim FOV / detection radius (`* 1.35` = `261.630004`) |
+| `[追击]` | `开关`, `追击攻击` | `bool` | `true` | Chase / ranged-follow engagement toggles (`true`) |
+| `[追击]` | `最小追击距离`, `最大追击距离` | `float` | `14.000000`, `100.000000` | Min (`10.0`–`15.0m` band -> `14.000000`) & max (`* 1.35` -> `135.000000`) chase bounds |
+| `[追击状态]` | `保留精力` | `float` | `2.000000` | Stamina reserve during chase (`0.280000`) |
+| `[博弈]` | `最小蓄力时间`, `最大蓄力时间` | `float` | `1.320000`, `1.320000` | Focus charge bounds (`0.550000`, `1.550000`) |
+| `[连招]` | `枪斗术`, `自动处决` | `bool` | `true` | Ranged/gun-kata combo & auto-execute toggles (`true`) |
+| `[多人模式]` | `检测范围` | `float` | `10.000000` | Multi-target detection threshold (`* 1.35` = `13.500000`) |
+
+> [!NOTE]
+> Under `--beast-ranged`, shortening `smooth_x` / `smooth_y` from 2-digit (`15.000000`–`50.000000`) to 1-digit (`3.500000`) in `[104]` decreases the unpadded `GB18030` payload by `2` bytes (`9,916 -> 9,914` bytes). `tuner.py` preserves exact `13,224`-byte Base64 container alignment by padding trailing `\n` (`0x0a`) bytes at EOF (`9,916` bytes decoded), which INI parsers ignore while keeping every key-value line and `%.6f` formatting exact.
 
 ---
 
