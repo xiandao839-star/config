@@ -255,6 +255,28 @@ SAFE_PROMAX_RANGE_MULT = 1.10
 SAFE_PROMAX_DELAY_SCALE = 0.55
 SAFE_PROMAX_DELAY_FLOOR_MS = 20.0
 
+ULTRA_STABLE_TIMING_KEYS = frozenset(
+    {"蓝顶时机修正", "嫖刀时机修正", "敌人延迟", "额外时间", "额外时间_闪避"}
+)
+ULTRA_STABLE_MELEE_RANGE_KEYS = frozenset(
+    {("盲区指针", "检测距离"), ("预警提示", "警告距离"), ("追击", "最大追击距离")}
+)
+ULTRA_STABLE_PRESERVED_SECTIONS = frozenset({"自瞄", "Activator"})
+ULTRA_STABLE_MIN_CHARGE_SEC = "0.720000"
+ULTRA_STABLE_MAX_CHARGE_SEC = "1.320000"
+ULTRA_STABLE_CCA_DELAY_SEC = "0.025000"
+ULTRA_STABLE_TIMING_SCALE = 0.65
+ULTRA_STABLE_TIMING_FLOOR_SEC = 0.032
+ULTRA_STABLE_PARRY_ANGLE = "135.000000"
+ULTRA_STABLE_ANGLE_MIN = 135.0
+ULTRA_STABLE_ANGLE_CAP = 180.0
+ULTRA_STABLE_RESERVE_STAMINA = "0.250000"
+ULTRA_STABLE_PROB_VALUE = "0.950000"
+ULTRA_STABLE_MULTI_RANGE = "6.200000"
+ULTRA_STABLE_RANGE_MULT = 1.06
+ULTRA_STABLE_DELAY_SCALE = 0.65
+ULTRA_STABLE_DELAY_FLOOR_MS = 32.0
+
 
 @dataclass(frozen=True)
 class BinaryPresetParams:
@@ -661,6 +683,33 @@ class BinaryTable:
             if rec.is_valid_positive_float(d_slot):
                 orig_d = rec.get_float(self.schema.delay_index)
                 new_d = max(SAFE_PROMAX_DELAY_FLOOR_MS, orig_d * SAFE_PROMAX_DELAY_SCALE)
+                rec.set_float(self.schema.delay_index, new_d)
+                delays_scaled += 1
+
+        return ranges_updated, angles_updated, delays_scaled
+
+    def apply_ultra_stable(self) -> tuple[int, int, int]:
+        ranges_updated = 0
+        angles_updated = 0
+        delays_scaled = 0
+        for rec in self.records:
+            r_slot = rec.get_raw_slot(self.schema.range_index)
+            if rec.is_valid_positive_float(r_slot):
+                orig_r = rec.get_float(self.schema.range_index)
+                rec.set_float(self.schema.range_index, orig_r * ULTRA_STABLE_RANGE_MULT)
+                ranges_updated += 1
+
+            orig_ang = rec.get_float(self.schema.angle_index)
+            if orig_ang <= ULTRA_STABLE_ANGLE_CAP:
+                new_ang = max(orig_ang, ULTRA_STABLE_ANGLE_MIN)
+                if new_ang != orig_ang:
+                    rec.set_float(self.schema.angle_index, new_ang)
+                    angles_updated += 1
+
+            d_slot = rec.get_raw_slot(self.schema.delay_index)
+            if rec.is_valid_positive_float(d_slot):
+                orig_d = rec.get_float(self.schema.delay_index)
+                new_d = max(ULTRA_STABLE_DELAY_FLOOR_MS, orig_d * ULTRA_STABLE_DELAY_SCALE)
                 rec.set_float(self.schema.delay_index, new_d)
                 delays_scaled += 1
 
@@ -1347,6 +1396,73 @@ class ConfigDocument:
             elif (sec, key) in SAFE_PROMAX_MELEE_RANGE_KEYS:
                 val = float(entry.value)
                 entry.value = f"{val * SAFE_PROMAX_RANGE_MULT:.6f}"
+                if val != 0.0:
+                    stats["ranges"] += 1
+
+        if preserve_byte_length:
+            cur_len = len(self.to_gb_bytes())
+            if cur_len < self.decoded_len:
+                self.trailing_newlines += self.decoded_len - cur_len
+        return stats
+
+    def apply_ultra_stable(
+        self, preserve_byte_length: bool = True
+    ) -> dict[str, int]:
+        stats: dict[str, int] = {
+            "preserved_aim": 0,
+            "charge_bounds": 0,
+            "cca_delay": 0,
+            "timing_scaled": 0,
+            "angles": 0,
+            "stamina": 0,
+            "probs": 0,
+            "multi_range": 0,
+            "ranges": 0,
+        }
+        for entry in self.entries:
+            if entry.key is None or entry.value is None:
+                continue
+            sec = entry.section
+            key = entry.key
+
+            if sec.isdigit() or sec in ULTRA_STABLE_PRESERVED_SECTIONS:
+                stats["preserved_aim"] += 1
+                continue
+
+            if sec == "博弈" and key == "最小蓄力时间":
+                entry.value = ULTRA_STABLE_MIN_CHARGE_SEC
+                stats["charge_bounds"] += 1
+            elif sec == "博弈" and key == "最大蓄力时间":
+                entry.value = ULTRA_STABLE_MAX_CHARGE_SEC
+                stats["charge_bounds"] += 1
+            elif sec == "博弈" and key == "CCA延迟":
+                entry.value = ULTRA_STABLE_CCA_DELAY_SEC
+                stats["cca_delay"] += 1
+            elif key in ULTRA_STABLE_TIMING_KEYS:
+                val = float(entry.value)
+                if val != 0.0:
+                    scaled = max(
+                        ULTRA_STABLE_TIMING_FLOOR_SEC, val * ULTRA_STABLE_TIMING_SCALE
+                    )
+                    entry.value = f"{scaled:.6f}"
+                    stats["timing_scaled"] += 1
+                else:
+                    entry.value = "0.000000"
+            elif sec == "振刀" and key == "角度限制":
+                entry.value = ULTRA_STABLE_PARRY_ANGLE
+                stats["angles"] += 1
+            elif sec == "追击状态" and key == "保留精力":
+                entry.value = ULTRA_STABLE_RESERVE_STAMINA
+                stats["stamina"] += 1
+            elif self.is_probability_key(key):
+                entry.value = ULTRA_STABLE_PROB_VALUE
+                stats["probs"] += 1
+            elif sec == "多人模式" and key == "检测范围":
+                entry.value = ULTRA_STABLE_MULTI_RANGE
+                stats["multi_range"] += 1
+            elif (sec, key) in ULTRA_STABLE_MELEE_RANGE_KEYS:
+                val = float(entry.value)
+                entry.value = f"{val * ULTRA_STABLE_RANGE_MULT:.6f}"
                 if val != 0.0:
                     stats["ranges"] += 1
 
@@ -3133,6 +3249,245 @@ def verify_safe_promax_outputs(input_dir: Path, output_dir: Path) -> None:
     verify_style_preserved(input_dir, output_dir)
 
 
+def verify_ultra_stable_outputs(input_dir: Path, output_dir: Path) -> None:
+    in_cfg_path = input_dir / "config.cfg"
+    out_cfg_path = output_dir / "config.cfg"
+    if not out_cfg_path.is_file():
+        raise FileNotFoundError(f"Missing tuned file: {out_cfg_path}")
+
+    in_cfg_raw = in_cfg_path.read_bytes()
+    out_cfg_raw = out_cfg_path.read_bytes()
+    in_cfg = ConfigDocument.parse(in_cfg_raw)
+    out_cfg = ConfigDocument.parse(out_cfg_raw)
+
+    expected_cfg = ConfigDocument.parse(in_cfg_raw)
+    expected_cfg.apply_ultra_stable(preserve_byte_length=True)
+    expected_cfg_raw = expected_cfg.serialize()
+    if out_cfg_raw != expected_cfg_raw:
+        raise AssertionError(
+            f"config.cfg ultra-stable mismatch: {len(out_cfg_raw)} bytes != expected {len(expected_cfg_raw)} bytes"
+        )
+    if len(out_cfg_raw) != len(in_cfg_raw):
+        raise AssertionError(
+            f"config.cfg byte length mismatch: {len(out_cfg_raw)} != {len(in_cfg_raw)}"
+        )
+    if len(in_cfg.entries) != len(out_cfg.entries):
+        raise AssertionError(
+            f"config.cfg line count changed: {len(in_cfg.entries)} -> {len(out_cfg.entries)}"
+        )
+
+    checked = {
+        "preserved_aim": 0,
+        "preserved_bools": 0,
+        "delays": 0,
+        "angles": 0,
+        "probs": 0,
+        "ranges": 0,
+    }
+    for idx, (orig, tuned) in enumerate(zip(in_cfg.entries, out_cfg.entries), 1):
+        if orig.section != tuned.section or orig.key != tuned.key:
+            raise AssertionError(f"config.cfg line {idx} key/section mismatch")
+        if orig.key is None:
+            if orig.raw_line != tuned.raw_line:
+                raise AssertionError(f"config.cfg line {idx} header mismatch")
+            continue
+        assert orig.value is not None and tuned.value is not None
+        sec = orig.section
+        key = orig.key
+
+        if sec.isdigit() or sec in ULTRA_STABLE_PRESERVED_SECTIONS:
+            if orig.value != tuned.value:
+                raise AssertionError(
+                    f"config.cfg preserved section modified at [{sec}] {key}: {orig.value} -> {tuned.value}"
+                )
+            checked["preserved_aim"] += 1
+        elif orig.value in ("true", "false"):
+            if orig.value != tuned.value:
+                raise AssertionError(
+                    f"config.cfg boolean modified in ultra-stable at [{sec}] {key}: {orig.value} -> {tuned.value}"
+                )
+            checked["preserved_bools"] += 1
+        elif sec == "博弈" and key == "最小蓄力时间":
+            if tuned.value != ULTRA_STABLE_MIN_CHARGE_SEC:
+                raise AssertionError(
+                    f"[{sec}] {key} mismatch: {tuned.value} != {ULTRA_STABLE_MIN_CHARGE_SEC}"
+                )
+        elif sec == "博弈" and key == "最大蓄力时间":
+            if tuned.value != ULTRA_STABLE_MAX_CHARGE_SEC:
+                raise AssertionError(
+                    f"[{sec}] {key} mismatch: {tuned.value} != {ULTRA_STABLE_MAX_CHARGE_SEC}"
+                )
+        elif sec == "博弈" and key == "CCA延迟":
+            if tuned.value != ULTRA_STABLE_CCA_DELAY_SEC:
+                raise AssertionError(
+                    f"[{sec}] {key} mismatch: {tuned.value} != {ULTRA_STABLE_CCA_DELAY_SEC}"
+                )
+            checked["delays"] += 1
+        elif key in ULTRA_STABLE_TIMING_KEYS:
+            val = float(orig.value)
+            expected = (
+                f"{max(ULTRA_STABLE_TIMING_FLOOR_SEC, val * ULTRA_STABLE_TIMING_SCALE):.6f}"
+                if val != 0.0
+                else "0.000000"
+            )
+            if tuned.value != expected:
+                raise AssertionError(
+                    f"[{sec}] {key} timing mismatch: {tuned.value} != {expected}"
+                )
+            checked["delays"] += 1
+        elif sec == "振刀" and key == "角度限制":
+            if tuned.value != ULTRA_STABLE_PARRY_ANGLE:
+                raise AssertionError(
+                    f"[{sec}] {key} mismatch: {tuned.value} != {ULTRA_STABLE_PARRY_ANGLE}"
+                )
+            checked["angles"] += 1
+        elif sec == "追击状态" and key == "保留精力":
+            if tuned.value != ULTRA_STABLE_RESERVE_STAMINA:
+                raise AssertionError(
+                    f"[{sec}] {key} mismatch: {tuned.value} != {ULTRA_STABLE_RESERVE_STAMINA}"
+                )
+        elif ConfigDocument.is_probability_key(key):
+            if tuned.value != ULTRA_STABLE_PROB_VALUE:
+                raise AssertionError(
+                    f"[{sec}] {key} prob mismatch: {tuned.value} != {ULTRA_STABLE_PROB_VALUE}"
+                )
+            checked["probs"] += 1
+        elif sec == "多人模式" and key == "检测范围":
+            if tuned.value != ULTRA_STABLE_MULTI_RANGE:
+                raise AssertionError(
+                    f"[{sec}] {key} mismatch: {tuned.value} != {ULTRA_STABLE_MULTI_RANGE}"
+                )
+            checked["ranges"] += 1
+        elif (sec, key) in ULTRA_STABLE_MELEE_RANGE_KEYS:
+            expected = f"{float(orig.value) * ULTRA_STABLE_RANGE_MULT:.6f}"
+            if tuned.value != expected:
+                raise AssertionError(
+                    f"[{sec}] {key} range mismatch: {tuned.value} != {expected}"
+                )
+            checked["ranges"] += 1
+        elif orig.value != tuned.value:
+            raise AssertionError(
+                f"config.cfg unexpected change at [{sec}] {key}: {orig.value} -> {tuned.value}"
+            )
+
+    print(
+        f"[PASS] ultra-stable config.cfg: {len(out_cfg_raw)} bytes (delta=0, "
+        f"trailing_nl={out_cfg.trailing_newlines}), preserved_aim={checked['preserved_aim']}, "
+        f"preserved_bools={checked['preserved_bools']}, delays={checked['delays']}, "
+        f"angles={checked['angles']}, probs={checked['probs']}, ranges={checked['ranges']}"
+    )
+
+    for schema in BINARY_SCHEMAS:
+        in_path = input_dir / schema.filename
+        out_path = output_dir / schema.filename
+        if not out_path.is_file():
+            raise FileNotFoundError(f"Missing tuned file: {out_path}")
+
+        in_raw = in_path.read_bytes()
+        out_raw = out_path.read_bytes()
+        if len(in_raw) != len(out_raw):
+            raise AssertionError(
+                f"{schema.filename}: byte length mismatch {len(in_raw)} -> {len(out_raw)}"
+            )
+        if (len(out_raw) - 4) % schema.record_stride != 0:
+            raise AssertionError(f"{schema.filename}: alignment/stride check failed")
+
+        in_tbl = BinaryTable.parse(in_raw, schema)
+        out_tbl = BinaryTable.parse(out_raw, schema)
+        if in_tbl.count != out_tbl.count:
+            raise AssertionError(
+                f"{schema.filename}: count mismatch {in_tbl.count} -> {out_tbl.count}"
+            )
+
+        num_slots = (schema.record_stride - schema.str_bytes) // 4
+        range_checked = 0
+        angle_updated = 0
+        delay_scaled = 0
+        artifacts_preserved = 0
+
+        for idx, (orig_rec, tuned_rec) in enumerate(
+            zip(in_tbl.records, out_tbl.records)
+        ):
+            if orig_rec.raw_name_buf != tuned_rec.raw_name_buf:
+                raise AssertionError(
+                    f"{schema.filename}[{idx}] UTF-16LE name buffer altered"
+                )
+            for slot in range(num_slots):
+                in_slot = orig_rec.get_raw_slot(slot)
+                out_slot = tuned_rec.get_raw_slot(slot)
+                if slot == schema.range_index:
+                    if BinaryRecord.is_valid_positive_float(in_slot):
+                        expected = float32_roundtrip(
+                            orig_rec.get_float(slot) * ULTRA_STABLE_RANGE_MULT
+                        )
+                        actual = tuned_rec.get_float(slot)
+                        if not math.isclose(actual, expected, rel_tol=1e-6, abs_tol=1e-6):
+                            raise AssertionError(
+                                f"{schema.filename}[{idx}] range mismatch: {actual} != {expected}"
+                            )
+                        range_checked += 1
+                    elif in_slot != out_slot:
+                        raise AssertionError(
+                            f"{schema.filename}[{idx}] zero/sentinel range slot changed"
+                        )
+                elif slot == schema.angle_index:
+                    orig_ang = orig_rec.get_float(slot)
+                    expected_ang = (
+                        float32_roundtrip(max(orig_ang, ULTRA_STABLE_ANGLE_MIN))
+                        if orig_ang <= ULTRA_STABLE_ANGLE_CAP
+                        else orig_ang
+                    )
+                    actual_ang = tuned_rec.get_float(slot)
+                    if not math.isclose(
+                        actual_ang, expected_ang, rel_tol=1e-6, abs_tol=1e-6
+                    ):
+                        raise AssertionError(
+                            f"{schema.filename}[{idx}] angle mismatch: {actual_ang} != {expected_ang}"
+                        )
+                    if expected_ang == orig_ang and in_slot != out_slot:
+                        raise AssertionError(
+                            f"{schema.filename}[{idx}] preserved angle slot modified"
+                        )
+                    if expected_ang != orig_ang:
+                        angle_updated += 1
+                elif slot == schema.delay_index:
+                    if BinaryRecord.is_valid_positive_float(in_slot):
+                        expected_d = float32_roundtrip(
+                            max(
+                                ULTRA_STABLE_DELAY_FLOOR_MS,
+                                orig_rec.get_float(slot) * ULTRA_STABLE_DELAY_SCALE,
+                            )
+                        )
+                        actual_d = tuned_rec.get_float(slot)
+                        if not math.isclose(
+                            actual_d, expected_d, rel_tol=1e-6, abs_tol=1e-6
+                        ):
+                            raise AssertionError(
+                                f"{schema.filename}[{idx}] delayMs mismatch: {actual_d} != {expected_d}"
+                            )
+                        delay_scaled += 1
+                    else:
+                        if in_slot != out_slot:
+                            raise AssertionError(
+                                f"{schema.filename}[{idx}] zero/artifact delay slot altered"
+                            )
+                        if orig_rec.get_uint32(slot) != 0:
+                            artifacts_preserved += 1
+                else:
+                    if in_slot != out_slot:
+                        raise AssertionError(
+                            f"{schema.filename}[{idx}] preserved slot {slot} modified"
+                        )
+
+        print(
+            f"[PASS] ultra-stable {schema.filename}: {len(out_raw)} bytes, records={out_tbl.count}, "
+            f"ranges={range_checked}, angles_updated={angle_updated}, delays_scaled={delay_scaled}, "
+            f"artifacts_preserved={artifacts_preserved}"
+        )
+
+    verify_style_preserved(input_dir, output_dir)
+
+
 def generate_tuned_output(
     input_dir: Path,
     output_dir: Path,
@@ -3471,6 +3826,43 @@ def generate_safe_promax_output(input_dir: Path, output_dir: Path) -> None:
     )
 
 
+def generate_ultra_stable_output(input_dir: Path, output_dir: Path) -> None:
+    output_dir.mkdir(parents=True, exist_ok=True)
+
+    cfg_raw = (input_dir / "config.cfg").read_bytes()
+    cfg_doc = ConfigDocument.parse(cfg_raw)
+    stats = cfg_doc.apply_ultra_stable(preserve_byte_length=True)
+    cfg_out = cfg_doc.serialize()
+    (output_dir / "config.cfg").write_bytes(cfg_out)
+    print(
+        f"[WRITE] {output_dir / 'config.cfg'} (ultra-stable): {len(cfg_out)} bytes "
+        f"(preserved_aim={stats['preserved_aim']}, timing_scaled={stats['timing_scaled']}, "
+        f"cca_delay={stats['cca_delay']}, angles={stats['angles']}, probs={stats['probs']}, "
+        f"multi_range={stats['multi_range']}, ranges={stats['ranges']})"
+    )
+
+    for schema in BINARY_SCHEMAS:
+        raw = (input_dir / schema.filename).read_bytes()
+        table = BinaryTable.parse(raw, schema)
+        r_cnt, a_cnt, d_cnt = table.apply_ultra_stable()
+        out_bytes = table.serialize()
+        (output_dir / schema.filename).write_bytes(out_bytes)
+        print(
+            f"[WRITE] {output_dir / schema.filename} (ultra-stable): {len(out_bytes)} bytes "
+            f"(records={table.count}, ranges={r_cnt}, angles_updated={a_cnt}, "
+            f"delays_scaled={d_cnt})"
+        )
+
+    style_raw = (input_dir / "Style.bin").read_bytes()
+    style_tbl = StyleTable.parse(style_raw)
+    style_out = style_tbl.serialize()
+    (output_dir / "Style.bin").write_bytes(style_out)
+    print(
+        f"[WRITE] {output_dir / 'Style.bin'} (ultra-stable): {len(style_out)} bytes "
+        f"(rgba_vectors={len(style_tbl.colors)}, preserved=True)"
+    )
+
+
 def detect_preset_mode(input_dir: Path, output_dir: Path) -> str:
     in_cfg_path = input_dir / "config.cfg"
     out_cfg_path = output_dir / "config.cfg"
@@ -3479,6 +3871,11 @@ def detect_preset_mode(input_dir: Path, output_dir: Path) -> str:
 
     in_cfg_raw = in_cfg_path.read_bytes()
     out_cfg_raw = out_cfg_path.read_bytes()
+
+    ultra_stable_cfg = ConfigDocument.parse(in_cfg_raw)
+    ultra_stable_cfg.apply_ultra_stable(preserve_byte_length=True)
+    if out_cfg_raw == ultra_stable_cfg.serialize():
+        return "ultra-stable"
 
     safe_promax_cfg = ConfigDocument.parse(in_cfg_raw)
     safe_promax_cfg.apply_safe_promax(preserve_byte_length=True)
@@ -3626,6 +4023,16 @@ def build_arg_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--ultra-stable",
+        action="store_true",
+        help=(
+            "Apply ultra-stable preset: preserves all booleans, aim sections, and learned.bin timestamps "
+            "verbatim, tunes charge (0.72-1.32s), CCA=0.025s, 0.65x timing offsets (>= 0.032s), "
+            "135.0 parry angles (<=180 clamped), 保留精力=0.25, 0.95 probs, 6.2m multi-target, "
+            "1.06x melee ranges, and max(32.0, delayMs*0.65)"
+        ),
+    )
+    parser.add_argument(
         "--verify",
         action="store_true",
         help="Verify lossless round-trip serialization and validate tuned_output/ structural integrity",
@@ -3648,12 +4055,14 @@ def main(argv: list[str] | None = None) -> int:
             args.clean_parry_v2,
             args.parry_promax_vip,
             args.safe_promax,
+            args.ultra_stable,
         ]
     )
     if preset_flags > 1:
         parser.error(
             "--super-preset, --beast-ranged, --balanced-combat, --clutch-1v3, "
-            "--full-1v3-master, --clean-parry-v2, --parry-promax-vip, and --safe-promax are mutually exclusive"
+            "--full-1v3-master, --clean-parry-v2, --parry-promax-vip, --safe-promax, "
+            "and --ultra-stable are mutually exclusive"
         )
     if preset_flags and explicit_scales:
         parser.error("Preset flags cannot be combined with --delay-scale or --range-mult")
@@ -3668,7 +4077,9 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.verify:
         verify_roundtrip(args.input_dir)
-        if args.safe_promax:
+        if args.ultra_stable:
+            mode = "ultra-stable"
+        elif args.safe_promax:
             mode = "safe-promax"
         elif args.parry_promax_vip:
             mode = "parry-promax-vip"
@@ -3689,7 +4100,9 @@ def main(argv: list[str] | None = None) -> int:
         else:
             mode = detect_preset_mode(args.input_dir, args.output_dir)
 
-        if mode == "safe-promax":
+        if mode == "ultra-stable":
+            verify_ultra_stable_outputs(input_dir=args.input_dir, output_dir=args.output_dir)
+        elif mode == "safe-promax":
             verify_safe_promax_outputs(input_dir=args.input_dir, output_dir=args.output_dir)
         elif mode == "parry-promax-vip":
             verify_parry_promax_vip_outputs(input_dir=args.input_dir, output_dir=args.output_dir)
@@ -3713,6 +4126,10 @@ def main(argv: list[str] | None = None) -> int:
                 range_mult=range_mult,
             )
         print("[OK] All schema integrity checks passed.")
+        return 0
+
+    if args.ultra_stable:
+        generate_ultra_stable_output(input_dir=args.input_dir, output_dir=args.output_dir)
         return 0
 
     if args.safe_promax:
