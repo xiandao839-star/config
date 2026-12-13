@@ -79,6 +79,47 @@ BALANCED_ANGLE_CAP = 180.0
 BALANCED_RESERVE_STAMINA = "0.250000"
 BALANCED_RANGE_MULT = 1.10
 
+CLUTCH_ENABLE_BOOL_KEYWORDS: tuple[str, ...] = (
+    "跳振",
+    "空振",
+    "闪振",
+    "闪避振",
+    "多人",
+    "群振",
+    "多目标",
+    "处决",
+    "追击",
+    "反振",
+    "蓝顶",
+    "自动振刀",
+)
+CLUTCH_TIMING_KEYS: frozenset[str] = frozenset(
+    {
+        "蓝顶时机修正",
+        "嫖刀时机修正",
+        "敌人延迟",
+        "额外时间",
+    }
+)
+CLUTCH_RANGE_KEYS: frozenset[str] = frozenset(
+    {
+        "检测范围",
+        "检测距离",
+        "警告距离",
+        "最大追击距离",
+    }
+)
+CLUTCH_PRESERVED_SECTIONS: frozenset[str] = frozenset({"自瞄", "Activator"})
+CLUTCH_MIN_CHARGE_SEC = "0.700000"
+CLUTCH_MAX_CHARGE_SEC = "1.320000"
+CLUTCH_ZERO_SEC = "0.000000"
+CLUTCH_RESERVE_STAMINA = "0.150000"
+CLUTCH_PARRY_ANGLE = "180.000000"
+CLUTCH_MULTI_RANGE = "15.000000"
+CLUTCH_DELAY_SCALE = 0.60
+CLUTCH_RANGE_MULT = 1.15
+CLUTCH_ANGLE_TARGET = 180.0
+
 
 @dataclass(frozen=True)
 class BinaryPresetParams:
@@ -324,6 +365,31 @@ class BinaryTable:
                 delays_scaled += 1
 
         return ranges_updated, angles_clamped, delays_scaled
+
+    def apply_clutch_1v3(self) -> tuple[int, int, int]:
+        ranges_updated = 0
+        angles_updated = 0
+        delays_scaled = 0
+        for rec in self.records:
+            r_slot = rec.get_raw_slot(self.schema.range_index)
+            if rec.is_valid_positive_float(r_slot):
+                orig_r = rec.get_float(self.schema.range_index)
+                rec.set_float(self.schema.range_index, orig_r * CLUTCH_RANGE_MULT)
+                ranges_updated += 1
+
+            orig_ang = rec.get_float(self.schema.angle_index)
+            if orig_ang <= CLUTCH_ANGLE_TARGET:
+                rec.set_float(self.schema.angle_index, CLUTCH_ANGLE_TARGET)
+                if orig_ang != CLUTCH_ANGLE_TARGET:
+                    angles_updated += 1
+
+            d_slot = rec.get_raw_slot(self.schema.delay_index)
+            if rec.is_valid_positive_float(d_slot):
+                orig_d = rec.get_float(self.schema.delay_index)
+                rec.set_float(self.schema.delay_index, orig_d * CLUTCH_DELAY_SCALE)
+                delays_scaled += 1
+
+        return ranges_updated, angles_updated, delays_scaled
 
 
 @dataclass
@@ -607,6 +673,77 @@ class ConfigDocument:
                 entry.value = f"{val * BALANCED_RANGE_MULT:.6f}"
                 if val != 0.0:
                     stats["ranges"] += 1
+
+        return stats
+
+    def apply_clutch_1v3(self) -> dict[str, int]:
+        stats: dict[str, int] = {
+            "preserved_sections": 0,
+            "bools_matched": 0,
+            "bools_enabled": 0,
+            "charge": 0,
+            "zero_delays": 0,
+            "timing_scaled": 0,
+            "parry_angle": 0,
+            "reserve_stamina": 0,
+            "probabilities": 0,
+            "multi_range": 0,
+            "ranges_scaled": 0,
+        }
+        seen_preserved: set[str] = set()
+        for entry in self.entries:
+            if entry.key is None or entry.value is None:
+                continue
+            sec = entry.section
+            key = entry.key
+            if sec.isdigit() or sec in CLUTCH_PRESERVED_SECTIONS:
+                if sec not in seen_preserved:
+                    seen_preserved.add(sec)
+                    stats["preserved_sections"] += 1
+                continue
+
+            if entry.value in ("true", "false") and any(
+                kw in key for kw in CLUTCH_ENABLE_BOOL_KEYWORDS
+            ):
+                stats["bools_matched"] += 1
+                if entry.value != "true":
+                    stats["bools_enabled"] += 1
+                entry.value = "true"
+            elif sec == "博弈" and key == "最小蓄力时间":
+                entry.value = CLUTCH_MIN_CHARGE_SEC
+                stats["charge"] += 1
+            elif sec == "博弈" and key == "最大蓄力时间":
+                entry.value = CLUTCH_MAX_CHARGE_SEC
+                stats["charge"] += 1
+            elif (sec, key) in (
+                ("博弈", "CCA延迟"),
+                ("振刀", "额外时间_闪避"),
+                ("连招", "钩锁时机修正"),
+            ):
+                entry.value = CLUTCH_ZERO_SEC
+                stats["zero_delays"] += 1
+            elif sec == "追击状态" and key == "保留精力":
+                entry.value = CLUTCH_RESERVE_STAMINA
+                stats["reserve_stamina"] += 1
+            elif sec == "振刀" and key == "角度限制":
+                entry.value = CLUTCH_PARRY_ANGLE
+                stats["parry_angle"] += 1
+            elif sec == "多人模式" and key == "检测范围":
+                entry.value = CLUTCH_MULTI_RANGE
+                stats["multi_range"] += 1
+            elif self.is_probability_key(key):
+                entry.value = "1.000000"
+                stats["probabilities"] += 1
+            elif key in CLUTCH_TIMING_KEYS:
+                val = float(entry.value)
+                entry.value = f"{val * CLUTCH_DELAY_SCALE:.6f}"
+                if val != 0.0:
+                    stats["timing_scaled"] += 1
+            elif key in CLUTCH_RANGE_KEYS:
+                val = float(entry.value)
+                entry.value = f"{val * CLUTCH_RANGE_MULT:.6f}"
+                if val != 0.0:
+                    stats["ranges_scaled"] += 1
 
         return stats
 
@@ -1270,6 +1407,200 @@ def verify_balanced_combat_outputs(input_dir: Path, output_dir: Path) -> None:
     verify_style_preserved(input_dir, output_dir)
 
 
+def verify_clutch_1v3_outputs(input_dir: Path, output_dir: Path) -> None:
+    in_cfg_path = input_dir / "config.cfg"
+    out_cfg_path = output_dir / "config.cfg"
+    if not out_cfg_path.is_file():
+        raise FileNotFoundError(f"Missing tuned file: {out_cfg_path}")
+
+    in_cfg_raw = in_cfg_path.read_bytes()
+    out_cfg_raw = out_cfg_path.read_bytes()
+    in_cfg = ConfigDocument.parse(in_cfg_raw)
+    out_cfg = ConfigDocument.parse(out_cfg_raw)
+
+    expected_cfg = ConfigDocument.parse(in_cfg_raw)
+    expected_cfg.apply_clutch_1v3()
+    expected_cfg_raw = expected_cfg.serialize()
+    if out_cfg_raw != expected_cfg_raw:
+        raise AssertionError(
+            f"config.cfg clutch-1v3 mismatch: {len(out_cfg_raw)} bytes != expected {len(expected_cfg_raw)} bytes"
+        )
+    if len(out_cfg_raw) != len(in_cfg_raw):
+        raise AssertionError(
+            f"config.cfg byte length mismatch: {len(out_cfg_raw)} != {len(in_cfg_raw)}"
+        )
+    if len(in_cfg.entries) != len(out_cfg.entries):
+        raise AssertionError(
+            f"config.cfg line count changed: {len(in_cfg.entries)} -> {len(out_cfg.entries)}"
+        )
+
+    checked = {
+        "preserved_aim": 0,
+        "bools": 0,
+        "zero_delays": 0,
+        "timing_scaled": 0,
+        "angles": 0,
+        "probs": 0,
+        "ranges": 0,
+    }
+    for idx, (orig, tuned) in enumerate(zip(in_cfg.entries, out_cfg.entries), 1):
+        if orig.section != tuned.section or orig.key != tuned.key:
+            raise AssertionError(f"config.cfg line {idx} key/section mismatch")
+        if orig.key is None:
+            if orig.raw_line != tuned.raw_line:
+                raise AssertionError(f"config.cfg line {idx} header mismatch")
+            continue
+        assert orig.value is not None and tuned.value is not None
+        sec = orig.section
+        key = orig.key
+
+        if sec.isdigit() or sec in CLUTCH_PRESERVED_SECTIONS:
+            if orig.value != tuned.value:
+                raise AssertionError(
+                    f"config.cfg preserved section modified at [{sec}] {key}: {orig.value} -> {tuned.value}"
+                )
+            checked["preserved_aim"] += 1
+        elif orig.value in ("true", "false") and any(
+            kw in key for kw in CLUTCH_ENABLE_BOOL_KEYWORDS
+        ):
+            assert tuned.value == "true"
+            checked["bools"] += 1
+        elif sec == "博弈" and key == "最小蓄力时间":
+            assert tuned.value == CLUTCH_MIN_CHARGE_SEC
+        elif sec == "博弈" and key == "最大蓄力时间":
+            assert tuned.value == CLUTCH_MAX_CHARGE_SEC
+        elif (sec, key) in (
+            ("博弈", "CCA延迟"),
+            ("振刀", "额外时间_闪避"),
+            ("连招", "钩锁时机修正"),
+        ):
+            assert tuned.value == CLUTCH_ZERO_SEC
+            checked["zero_delays"] += 1
+        elif sec == "追击状态" and key == "保留精力":
+            assert tuned.value == CLUTCH_RESERVE_STAMINA
+        elif sec == "振刀" and key == "角度限制":
+            assert tuned.value == CLUTCH_PARRY_ANGLE
+            checked["angles"] += 1
+        elif sec == "多人模式" and key == "检测范围":
+            assert tuned.value == CLUTCH_MULTI_RANGE
+            checked["ranges"] += 1
+        elif ConfigDocument.is_probability_key(key):
+            assert tuned.value == "1.000000"
+            checked["probs"] += 1
+        elif key in CLUTCH_TIMING_KEYS:
+            expected = f"{float(orig.value) * CLUTCH_DELAY_SCALE:.6f}"
+            assert tuned.value == expected
+            checked["timing_scaled"] += 1
+        elif key in CLUTCH_RANGE_KEYS:
+            expected = f"{float(orig.value) * CLUTCH_RANGE_MULT:.6f}"
+            assert tuned.value == expected
+            checked["ranges"] += 1
+        elif orig.value != tuned.value:
+            raise AssertionError(
+                f"config.cfg unexpected change at [{sec}] {key}: {orig.value} -> {tuned.value}"
+            )
+
+    print(
+        f"[PASS] clutch-1v3 config.cfg: {len(out_cfg_raw)} bytes (delta=0), "
+        f"preserved_aim={checked['preserved_aim']}, bools={checked['bools']}, "
+        f"zero_delays={checked['zero_delays']}, timing_scaled={checked['timing_scaled']}, "
+        f"angles={checked['angles']}, probs={checked['probs']}, ranges={checked['ranges']}"
+    )
+
+    for schema in BINARY_SCHEMAS:
+        in_path = input_dir / schema.filename
+        out_path = output_dir / schema.filename
+        if not out_path.is_file():
+            raise FileNotFoundError(f"Missing tuned file: {out_path}")
+
+        in_raw = in_path.read_bytes()
+        out_raw = out_path.read_bytes()
+        if len(in_raw) != len(out_raw):
+            raise AssertionError(
+                f"{schema.filename}: byte length mismatch {len(in_raw)} -> {len(out_raw)}"
+            )
+        if (len(out_raw) - 4) % schema.record_stride != 0:
+            raise AssertionError(f"{schema.filename}: alignment/stride check failed")
+
+        in_tbl = BinaryTable.parse(in_raw, schema)
+        out_tbl = BinaryTable.parse(out_raw, schema)
+        if in_tbl.count != out_tbl.count:
+            raise AssertionError(f"{schema.filename}: count mismatch {in_tbl.count} -> {out_tbl.count}")
+
+        num_slots = (schema.record_stride - schema.str_bytes) // 4
+        range_checked = 0
+        angle_updated = 0
+        delay_scaled = 0
+        artifacts_preserved = 0
+
+        for idx, (orig_rec, tuned_rec) in enumerate(zip(in_tbl.records, out_tbl.records)):
+            if orig_rec.raw_name_buf != tuned_rec.raw_name_buf:
+                raise AssertionError(
+                    f"{schema.filename}[{idx}] UTF-16LE name buffer altered"
+                )
+            for slot in range(num_slots):
+                in_slot = orig_rec.get_raw_slot(slot)
+                out_slot = tuned_rec.get_raw_slot(slot)
+                if slot == schema.range_index:
+                    if BinaryRecord.is_valid_positive_float(in_slot):
+                        expected = float32_roundtrip(orig_rec.get_float(slot) * CLUTCH_RANGE_MULT)
+                        actual = tuned_rec.get_float(slot)
+                        if not math.isclose(actual, expected, rel_tol=1e-6, abs_tol=1e-6):
+                            raise AssertionError(
+                                f"{schema.filename}[{idx}] range mismatch: {actual} != {expected}"
+                            )
+                        range_checked += 1
+                    elif in_slot != out_slot:
+                        raise AssertionError(
+                            f"{schema.filename}[{idx}] zero/sentinel range slot changed"
+                        )
+                elif slot == schema.angle_index:
+                    orig_ang = orig_rec.get_float(slot)
+                    expected_ang = (
+                        float32_roundtrip(CLUTCH_ANGLE_TARGET)
+                        if orig_ang <= CLUTCH_ANGLE_TARGET
+                        else orig_ang
+                    )
+                    actual_ang = tuned_rec.get_float(slot)
+                    if not math.isclose(actual_ang, expected_ang, rel_tol=1e-6, abs_tol=1e-6):
+                        raise AssertionError(
+                            f"{schema.filename}[{idx}] angle mismatch: {actual_ang} != {expected_ang}"
+                        )
+                    if expected_ang != orig_ang:
+                        angle_updated += 1
+                elif slot == schema.delay_index:
+                    if BinaryRecord.is_valid_positive_float(in_slot):
+                        expected_d = float32_roundtrip(
+                            orig_rec.get_float(slot) * CLUTCH_DELAY_SCALE
+                        )
+                        actual_d = tuned_rec.get_float(slot)
+                        if not math.isclose(actual_d, expected_d, rel_tol=1e-6, abs_tol=1e-6):
+                            raise AssertionError(
+                                f"{schema.filename}[{idx}] delayMs mismatch: {actual_d} != {expected_d}"
+                            )
+                        delay_scaled += 1
+                    else:
+                        if in_slot != out_slot:
+                            raise AssertionError(
+                                f"{schema.filename}[{idx}] zero/artifact delay slot altered"
+                            )
+                        if orig_rec.get_uint32(slot) != 0:
+                            artifacts_preserved += 1
+                else:
+                    if in_slot != out_slot:
+                        raise AssertionError(
+                            f"{schema.filename}[{idx}] preserved slot {slot} modified"
+                        )
+
+        print(
+            f"[PASS] clutch-1v3 {schema.filename}: {len(out_raw)} bytes, records={out_tbl.count}, "
+            f"ranges={range_checked}, angles_updated={angle_updated}, delays_scaled={delay_scaled}, "
+            f"artifacts_preserved={artifacts_preserved}"
+        )
+
+    verify_style_preserved(input_dir, output_dir)
+
+
 def generate_tuned_output(
     input_dir: Path,
     output_dir: Path,
@@ -1417,6 +1748,45 @@ def generate_balanced_combat_output(input_dir: Path, output_dir: Path) -> None:
     )
 
 
+def generate_clutch_1v3_output(input_dir: Path, output_dir: Path) -> None:
+    output_dir.mkdir(parents=True, exist_ok=True)
+
+    cfg_raw = (input_dir / "config.cfg").read_bytes()
+    cfg_doc = ConfigDocument.parse(cfg_raw)
+    stats = cfg_doc.apply_clutch_1v3()
+    cfg_out = cfg_doc.serialize()
+    (output_dir / "config.cfg").write_bytes(cfg_out)
+    print(
+        f"[WRITE] {output_dir / 'config.cfg'} (clutch-1v3): {len(cfg_out)} bytes "
+        f"(preserved_aim={stats['preserved_sections']}, bools_matched={stats['bools_matched']}, "
+        f"bools_enabled={stats['bools_enabled']}, zero_delays={stats['zero_delays']}, "
+        f"timing_scaled={stats['timing_scaled']}, parry_angle={stats['parry_angle']}, "
+        f"probs={stats['probabilities']}, multi_range={stats['multi_range']}, "
+        f"ranges_scaled={stats['ranges_scaled']})"
+    )
+
+    for schema in BINARY_SCHEMAS:
+        raw = (input_dir / schema.filename).read_bytes()
+        table = BinaryTable.parse(raw, schema)
+        cr_cnt, ca_cnt, cd_cnt = table.apply_clutch_1v3()
+        out_bytes = table.serialize()
+        (output_dir / schema.filename).write_bytes(out_bytes)
+        print(
+            f"[WRITE] {output_dir / schema.filename} (clutch-1v3): {len(out_bytes)} bytes "
+            f"(records={table.count}, ranges={cr_cnt}, angles_updated={ca_cnt}, "
+            f"delays_scaled={cd_cnt})"
+        )
+
+    style_raw = (input_dir / "Style.bin").read_bytes()
+    style_tbl = StyleTable.parse(style_raw)
+    style_out = style_tbl.serialize()
+    (output_dir / "Style.bin").write_bytes(style_out)
+    print(
+        f"[WRITE] {output_dir / 'Style.bin'} (clutch-1v3): {len(style_out)} bytes "
+        f"(rgba_vectors={len(style_tbl.colors)}, preserved=True)"
+    )
+
+
 def detect_preset_mode(input_dir: Path, output_dir: Path) -> str:
     in_cfg_path = input_dir / "config.cfg"
     out_cfg_path = output_dir / "config.cfg"
@@ -1425,6 +1795,11 @@ def detect_preset_mode(input_dir: Path, output_dir: Path) -> str:
 
     in_cfg_raw = in_cfg_path.read_bytes()
     out_cfg_raw = out_cfg_path.read_bytes()
+
+    clutch_cfg = ConfigDocument.parse(in_cfg_raw)
+    clutch_cfg.apply_clutch_1v3()
+    if out_cfg_raw == clutch_cfg.serialize():
+        return "clutch-1v3"
 
     balanced_cfg = ConfigDocument.parse(in_cfg_raw)
     balanced_cfg.apply_balanced_combat()
@@ -1500,6 +1875,15 @@ def build_arg_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--clutch-1v3",
+        action="store_true",
+        help=(
+            "Apply clutch-1v3 preset: preserves aim sections untouched, enables multi-target/parry "
+            "flags, tunes charge (0.70-1.32s), zeroes CCA/dodge/grapple offsets, 180.0 parry angles, "
+            "0.60x remaining timing offsets, 15.0m multi-target range, and 1.15x melee ranges"
+        ),
+    )
+    parser.add_argument(
         "--verify",
         action="store_true",
         help="Verify lossless round-trip serialization and validate tuned_output/ structural integrity",
@@ -1512,9 +1896,13 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     explicit_scales = args.delay_scale is not None or args.range_mult is not None
-    preset_flags = sum([args.super_preset, args.beast_ranged, args.balanced_combat])
+    preset_flags = sum(
+        [args.super_preset, args.beast_ranged, args.balanced_combat, args.clutch_1v3]
+    )
     if preset_flags > 1:
-        parser.error("--super-preset, --beast-ranged, and --balanced-combat are mutually exclusive")
+        parser.error(
+            "--super-preset, --beast-ranged, --balanced-combat, and --clutch-1v3 are mutually exclusive"
+        )
     if preset_flags and explicit_scales:
         parser.error("Preset flags cannot be combined with --delay-scale or --range-mult")
 
@@ -1528,7 +1916,9 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.verify:
         verify_roundtrip(args.input_dir)
-        if args.balanced_combat:
+        if args.clutch_1v3:
+            mode = "clutch-1v3"
+        elif args.balanced_combat:
             mode = "balanced-combat"
         elif args.beast_ranged:
             mode = "beast-ranged"
@@ -1539,7 +1929,9 @@ def main(argv: list[str] | None = None) -> int:
         else:
             mode = detect_preset_mode(args.input_dir, args.output_dir)
 
-        if mode == "balanced-combat":
+        if mode == "clutch-1v3":
+            verify_clutch_1v3_outputs(input_dir=args.input_dir, output_dir=args.output_dir)
+        elif mode == "balanced-combat":
             verify_balanced_combat_outputs(input_dir=args.input_dir, output_dir=args.output_dir)
         elif mode == "beast-ranged":
             verify_beast_ranged_outputs(input_dir=args.input_dir, output_dir=args.output_dir)
@@ -1553,6 +1945,10 @@ def main(argv: list[str] | None = None) -> int:
                 range_mult=range_mult,
             )
         print("[OK] All schema integrity checks passed.")
+        return 0
+
+    if args.clutch_1v3:
+        generate_clutch_1v3_output(input_dir=args.input_dir, output_dir=args.output_dir)
         return 0
 
     if args.balanced_combat:
