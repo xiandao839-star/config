@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Schema-preserving parser, tuner, and verifier for config.cfg and .bin data files."""
+"""Schema-preserving parser, tuner, and verifier for config.cfg, SkillInfos.bin, ComboInfos.bin, learned.bin, and Style.bin."""
 
 from __future__ import annotations
 
@@ -46,7 +46,6 @@ RANGE_SECTION_KEYS: frozenset[tuple[str, str]] = frozenset(
 @dataclass(frozen=True)
 class BinarySchema:
     filename: str
-    expected_count: int
     str_bytes: int
     record_stride: int
     tail_format: str
@@ -58,7 +57,6 @@ class BinarySchema:
 BINARY_SCHEMAS: tuple[BinarySchema, ...] = (
     BinarySchema(
         filename="SkillInfos.bin",
-        expected_count=398,
         str_bytes=1000,
         record_stride=1016,
         tail_format="<4f",
@@ -68,7 +66,6 @@ BINARY_SCHEMAS: tuple[BinarySchema, ...] = (
     ),
     BinarySchema(
         filename="ComboInfos.bin",
-        expected_count=373,
         str_bytes=200,
         record_stride=216,
         tail_format="<4f",
@@ -78,7 +75,6 @@ BINARY_SCHEMAS: tuple[BinarySchema, ...] = (
     ),
     BinarySchema(
         filename="learned.bin",
-        expected_count=448,
         str_bytes=200,
         record_stride=220,
         tail_format="<5f",
@@ -141,10 +137,6 @@ class BinaryTable:
                 f"{schema.filename}: size mismatch: got {len(data)}, expected {expected_len} "
                 f"for count={count} and stride={schema.record_stride}"
             )
-        if count != schema.expected_count:
-            raise ValueError(
-                f"{schema.filename}: unexpected count {count} (expected {schema.expected_count})"
-            )
 
         records: list[BinaryRecord] = []
         tail_size = schema.record_stride - schema.str_bytes
@@ -191,6 +183,31 @@ class BinaryTable:
                 if delay_scale != 1.0:
                     delays_updated += 1
         return ranges_updated, delays_updated
+
+
+@dataclass
+class StyleTable:
+    """Flat array of 16-byte float32[4] RGBA UI/ESP theme color vectors in Style.bin."""
+
+    colors: list[tuple[float, float, float, float]]
+
+    @classmethod
+    def parse(cls, data: bytes) -> StyleTable:
+        if len(data) == 0 or len(data) % 16 != 0:
+            raise ValueError(
+                f"Style.bin: expected non-empty multiple of 16 bytes, got {len(data)}"
+            )
+        count = len(data) // 16
+        colors: list[tuple[float, float, float, float]] = []
+        for i in range(count):
+            rgba = struct.unpack_from("<4f", data, i * 16)
+            if not all(math.isfinite(c) for c in rgba):
+                raise ValueError(f"Style.bin: non-finite float in entry {i}: {rgba}")
+            colors.append((rgba[0], rgba[1], rgba[2], rgba[3]))
+        return cls(colors=colors)
+
+    def serialize(self) -> bytes:
+        return b"".join(struct.pack("<4f", *rgba) for rgba in self.colors)
 
 
 @dataclass
@@ -294,17 +311,31 @@ def verify_roundtrip(input_dir: Path) -> None:
         raise AssertionError(
             f"config.cfg lossless round-trip mismatch: {len(cfg_roundtrip)} vs {len(cfg_raw)} bytes"
         )
-    print(f"[PASS] round-trip identity config.cfg: {len(cfg_raw)} bytes, sha256={sha256_bytes(cfg_raw)}")
+    print(
+        f"[PASS] round-trip identity config.cfg: {len(cfg_raw)} bytes, "
+        f"sha256={sha256_bytes(cfg_raw)}"
+    )
 
     for schema in BINARY_SCHEMAS:
         raw = (input_dir / schema.filename).read_bytes()
-        rt = BinaryTable.parse(raw, schema).serialize()
+        tbl = BinaryTable.parse(raw, schema)
+        rt = tbl.serialize()
         if rt != raw:
             raise AssertionError(f"{schema.filename} lossless round-trip mismatch")
         print(
             f"[PASS] round-trip identity {schema.filename}: {len(raw)} bytes, "
-            f"records={schema.expected_count}, sha256={sha256_bytes(raw)}"
+            f"records={tbl.count}, sha256={sha256_bytes(raw)}"
         )
+
+    style_raw = (input_dir / "Style.bin").read_bytes()
+    style_tbl = StyleTable.parse(style_raw)
+    style_rt = style_tbl.serialize()
+    if style_rt != style_raw:
+        raise AssertionError("Style.bin lossless round-trip mismatch")
+    print(
+        f"[PASS] round-trip identity Style.bin: {len(style_raw)} bytes, "
+        f"rgba_vectors={len(style_tbl.colors)}, sha256={sha256_bytes(style_raw)}"
+    )
 
 
 def verify_tuned_outputs(
@@ -324,13 +355,16 @@ def verify_tuned_outputs(
     in_cfg = ConfigDocument.parse(in_cfg_raw)
     out_cfg = ConfigDocument.parse(out_cfg_raw)
 
+    expected_cfg = ConfigDocument.parse(in_cfg_raw)
+    expected_cfg.tune(delay_scale=delay_scale, range_mult=range_mult)
+    expected_cfg_raw = expected_cfg.serialize()
+    if out_cfg_raw != expected_cfg_raw:
+        raise AssertionError(
+            f"config.cfg output mismatch: {len(out_cfg_raw)} bytes != expected {len(expected_cfg_raw)} bytes"
+        )
     if len(in_cfg.entries) != len(out_cfg.entries):
         raise AssertionError(
             f"config.cfg line count changed: {len(in_cfg.entries)} -> {len(out_cfg.entries)}"
-        )
-    if delay_scale == 0.25 and range_mult == 1.25 and len(in_cfg_raw) != len(out_cfg_raw):
-        raise AssertionError(
-            f"config.cfg byte length changed: {len(in_cfg_raw)} -> {len(out_cfg_raw)}"
         )
 
     cfg_range_checked = 0
@@ -368,7 +402,7 @@ def verify_tuned_outputs(
         f"verified {cfg_range_checked} range keys and {cfg_delay_checked} delay keys"
     )
 
-    # 2. Verify all 3 .bin files
+    # 2. Verify all record-based .bin files
     for schema in BINARY_SCHEMAS:
         in_path = input_dir / schema.filename
         out_path = output_dir / schema.filename
@@ -443,6 +477,23 @@ def verify_tuned_outputs(
             f"artifacts_preserved={artifacts_preserved}"
         )
 
+    # 3. Verify Style.bin
+    in_style_path = input_dir / "Style.bin"
+    out_style_path = output_dir / "Style.bin"
+    if not out_style_path.is_file():
+        raise FileNotFoundError(f"Missing tuned file: {out_style_path}")
+    in_style_raw = in_style_path.read_bytes()
+    out_style_raw = out_style_path.read_bytes()
+    out_style_tbl = StyleTable.parse(out_style_raw)
+    if in_style_raw != out_style_raw:
+        raise AssertionError(
+            f"Style.bin mismatch: {sha256_bytes(in_style_raw)} != {sha256_bytes(out_style_raw)}"
+        )
+    print(
+        f"[PASS] tuned Style.bin: {len(out_style_raw)} bytes, "
+        f"rgba_vectors={len(out_style_tbl.colors)}, exact_preserved=True"
+    )
+
 
 def generate_tuned_output(
     input_dir: Path,
@@ -473,10 +524,22 @@ def generate_tuned_output(
             f"(records={table.count}, ranges_updated={r_cnt}, delays_updated={d_cnt})"
         )
 
+    style_raw = (input_dir / "Style.bin").read_bytes()
+    style_tbl = StyleTable.parse(style_raw)
+    style_out = style_tbl.serialize()
+    (output_dir / "Style.bin").write_bytes(style_out)
+    print(
+        f"[WRITE] {output_dir / 'Style.bin'}: {len(style_out)} bytes "
+        f"(rgba_vectors={len(style_tbl.colors)}, preserved=True)"
+    )
+
 
 def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Parse, tune, and verify config.cfg, SkillInfos.bin, ComboInfos.bin, and learned.bin."
+        description=(
+            "Parse, tune, and verify config.cfg, SkillInfos.bin, ComboInfos.bin, "
+            "learned.bin, and Style.bin."
+        )
     )
     parser.add_argument(
         "--input-dir",
