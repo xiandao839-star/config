@@ -456,3 +456,8 @@ Baseline key-value dump from `config.cfg` for `[钩锁]` (absent), `[自瞄]`, `
 | `[双刀流]` | `钩锁双压` | `bool` | `false` |
 | `[游戏按键]` | `钩锁` | `int` | `81` |
 | `[自瞄]` | `自瞄范围` | `float` | `193.800003` |
+
+## 1-Click Batch Launcher CRLF & UAC `%~dp0` Working-Directory Fix
+
+- [`tuner.py`](file:///home/antigravity/xiandao839-star/config/tuner.py) (`--auto-setup` via `_write_crlf_bat_files`) now generates `Toi_Uu_Toan_Dien_1_Cham.bat` and `Khoi_Phuc_Mac_Dinh.bat` with `encoding="utf-8"` (no BOM) and `newline="\r\n"` (Windows CRLF) for `cmd.exe` compatibility.
+- Both `.bat` scripts perform a standard `net session >nul 2>&1` UAC elevation check (`Start-Process -FilePath '%~f0' -Verb RunAs`), immediately lock the working directory with `cd /d "%~dp0"`, quote all file paths, validate `python`/`tuner.py`/`naraka_potato.nip`/`tuned_output\`/`idris_booster.exe` with `if errorlevel 1` checks, and end every success/error branch with `echo.` and `pause`.
