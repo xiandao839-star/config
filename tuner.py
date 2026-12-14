@@ -300,6 +300,71 @@ IRON_PARRY_1V3_RANGE_MULT = 1.10
 IRON_PARRY_1V3_DELAY_SCALE = 0.58
 IRON_PARRY_1V3_DELAY_FLOOR_MS = 24.0
 
+IDRIS_V4_RANGED_SECTIONS = frozenset(
+    {"0", "104", "108", "109", "110", "111", "112", "113", "自瞄"}
+)
+IDRIS_V4_WEAPON_HIGH = frozenset({"106", "116", "121"})
+IDRIS_V4_WEAPON_LOW = frozenset({"103", "105", "122"})
+IDRIS_V4_WEAPON_MID = frozenset({"101", "102", "107", "118", "119", "120"})
+IDRIS_V4_GRAPPLE_ENABLE_PATTERNS = (
+    "钩锁自瞄",
+    "钩锁锁定",
+    "自动钩锁",
+    "钩锁预测",
+    "钩锁追击",
+)
+IDRIS_V4_SWAP_ENABLE_PATTERNS = ("切枪", "换枪", "钩锁切枪", "远程连招", "爆头追击")
+IDRIS_V4_SWAP_DELAY_KEYS = frozenset({"切枪延迟", "换枪延迟", "射击延迟"})
+IDRIS_V4_PARRY_ENABLE_PATTERNS = (
+    "二段跳",
+    "空振",
+    "跳振",
+    "侧闪",
+    "左右闪",
+    "短闪",
+    "短避",
+    "闪转振",
+    "闪后振",
+    "蓝顶",
+    "嫖刀",
+    "金霸体",
+    "避金",
+    "躲金",
+    "防金",
+    "紫霸体",
+    "避紫",
+    "躲紫",
+    "防紫",
+    "连闪",
+    "二段闪",
+    "无需按住",
+    "自动博弈",
+    "自动触发",
+)
+IDRIS_V4_DISABLE_PATTERNS = (
+    "后闪",
+    "长闪",
+    "蓄力出白",
+    "顶蓝白刀",
+    "强行白刀",
+    "振金",
+    "硬抗金",
+    "追紫",
+    "打紫",
+    "白打紫",
+    "顶紫",
+)
+IDRIS_V4_ANTI_BAIT_TRIGGERS = ("防骗", "骗振", "假振")
+IDRIS_V4_ANTI_BAIT_SUFFIXES = ("概率", "比例", "几率")
+IDRIS_V4_SOULJADE_PATTERNS = ("魂玉", "jade", "wave", "swordqi", "jianqi")
+IDRIS_V4_SKILL_COMBO_SOULJADE_MULT = 1.22
+IDRIS_V4_SKILL_COMBO_SOULJADE_CAP = 14.5
+IDRIS_V4_SKILL_COMBO_BASE_MULT = 1.12
+IDRIS_V4_LEARNED_RANGE_MULT = 1.15
+IDRIS_V4_ANGLE_TARGET = 180.0
+IDRIS_V4_DELAY_SCALE = 0.58
+IDRIS_V4_DELAY_FLOOR_MS = 20.0
+
 
 @dataclass(frozen=True)
 class BinaryPresetParams:
@@ -761,6 +826,45 @@ class BinaryTable:
                 new_d = max(
                     IRON_PARRY_1V3_DELAY_FLOOR_MS, orig_d * IRON_PARRY_1V3_DELAY_SCALE
                 )
+                rec.set_float(self.schema.delay_index, new_d)
+                delays_scaled += 1
+
+        return ranges_updated, angles_updated, delays_scaled
+
+    def apply_idris_full_loop_v4(self) -> tuple[int, int, int]:
+        ranges_updated = 0
+        angles_updated = 0
+        delays_scaled = 0
+        is_learned = self.schema.filename == "learned.bin"
+        for rec in self.records:
+            r_slot = rec.get_raw_slot(self.schema.range_index)
+            if rec.is_valid_positive_float(r_slot):
+                orig_r = rec.get_float(self.schema.range_index)
+                if is_learned:
+                    new_r = orig_r * IDRIS_V4_LEARNED_RANGE_MULT
+                elif (
+                    any(p in rec.name.lower() for p in IDRIS_V4_SOULJADE_PATTERNS)
+                    or orig_r >= 7.5
+                ):
+                    new_r = min(
+                        IDRIS_V4_SKILL_COMBO_SOULJADE_CAP,
+                        orig_r * IDRIS_V4_SKILL_COMBO_SOULJADE_MULT,
+                    )
+                else:
+                    new_r = orig_r * IDRIS_V4_SKILL_COMBO_BASE_MULT
+                rec.set_float(self.schema.range_index, new_r)
+                ranges_updated += 1
+
+            orig_ang = rec.get_float(self.schema.angle_index)
+            if orig_ang <= IDRIS_V4_ANGLE_TARGET:
+                rec.set_float(self.schema.angle_index, IDRIS_V4_ANGLE_TARGET)
+                if orig_ang != IDRIS_V4_ANGLE_TARGET:
+                    angles_updated += 1
+
+            d_slot = rec.get_raw_slot(self.schema.delay_index)
+            if rec.is_valid_positive_float(d_slot):
+                orig_d = rec.get_float(self.schema.delay_index)
+                new_d = max(IDRIS_V4_DELAY_FLOOR_MS, orig_d * IDRIS_V4_DELAY_SCALE)
                 rec.set_float(self.schema.delay_index, new_d)
                 delays_scaled += 1
 
@@ -1592,6 +1696,145 @@ class ConfigDocument:
                 entry.value = f"{val * IRON_PARRY_1V3_RANGE_MULT:.6f}"
                 if val != 0.0:
                     stats["ranges"] += 1
+
+        if preserve_byte_length:
+            cur_len = len(self.to_gb_bytes())
+            if cur_len < self.decoded_len:
+                self.trailing_newlines += self.decoded_len - cur_len
+        return stats
+
+    def apply_idris_full_loop_v4(
+        self, preserve_byte_length: bool = True
+    ) -> dict[str, int]:
+        stats: dict[str, int] = {
+            "ranged_tuned": 0,
+            "bools_enabled": 0,
+            "bools_disabled": 0,
+            "charge_bounds": 0,
+            "timing_scaled": 0,
+            "angles": 0,
+            "stamina": 0,
+            "probs": 0,
+            "anti_bait": 0,
+            "weapon_ranges": 0,
+        }
+        for entry in self.entries:
+            if entry.key is None or entry.value is None:
+                continue
+            sec = entry.section
+            key = entry.key
+
+            if sec in IDRIS_V4_RANGED_SECTIONS:
+                if key in ("aim", "predict"):
+                    entry.value = "true"
+                    stats["ranged_tuned"] += 1
+                elif key == "aim_pos":
+                    entry.value = "1"
+                    stats["ranged_tuned"] += 1
+                elif key in ("smooth_x", "smooth_y"):
+                    entry.value = "2.200000"
+                    stats["ranged_tuned"] += 1
+                elif key in ("speed_x", "speed_y"):
+                    entry.value = "32.000000"
+                    stats["ranged_tuned"] += 1
+                elif key in ("aim_distance", "自瞄范围"):
+                    val = float(entry.value)
+                    entry.value = f"{val * 1.45:.6f}" if val >= 15.0 else "25.000000"
+                    stats["ranged_tuned"] += 1
+                elif key in ("min_dist", "最小距离"):
+                    entry.value = "7.500000"
+                    stats["ranged_tuned"] += 1
+                continue
+
+            if entry.value in ("true", "false"):
+                if any(p in key for p in IDRIS_V4_DISABLE_PATTERNS):
+                    entry.value = "false"
+                    stats["bools_disabled"] += 1
+                elif (
+                    (sec == "振刀" and key == "自动视角")
+                    or any(p in key for p in IDRIS_V4_GRAPPLE_ENABLE_PATTERNS)
+                    or (
+                        sec in ("连招", "Activator", "自瞄")
+                        and any(p in key for p in IDRIS_V4_SWAP_ENABLE_PATTERNS)
+                    )
+                    or any(p in key for p in IDRIS_V4_PARRY_ENABLE_PATTERNS)
+                ):
+                    entry.value = "true"
+                    stats["bools_enabled"] += 1
+                continue
+
+            if sec == "连招" and key == "钩锁时机修正":
+                entry.value = "0.000000"
+                stats["timing_scaled"] += 1
+            elif sec == "追击状态" and key == "最大追击距离":
+                entry.value = "22.000000"
+                stats["weapon_ranges"] += 1
+            elif key in IDRIS_V4_SWAP_DELAY_KEYS:
+                entry.value = "0.015000"
+                stats["timing_scaled"] += 1
+            elif sec == "振刀" and key == "角度限制":
+                entry.value = "180.000000"
+                stats["angles"] += 1
+            elif sec == "振刀" and key == "额外时间_闪避":
+                entry.value = "0.045000"
+                stats["timing_scaled"] += 1
+            elif sec == "多人模式" and key == "检测范围":
+                entry.value = "14.000000"
+                stats["weapon_ranges"] += 1
+            elif sec == "博弈" and key == "最小蓄力时间":
+                entry.value = "0.680000"
+                stats["charge_bounds"] += 1
+            elif sec == "博弈" and key == "最大蓄力时间":
+                entry.value = "1.320000"
+                stats["charge_bounds"] += 1
+            elif sec == "博弈" and key == "CCA延迟":
+                entry.value = "0.012000"
+                stats["timing_scaled"] += 1
+            elif sec == "追击状态" and key == "保留精力":
+                entry.value = "0.280000"
+                stats["stamina"] += 1
+            elif any(t in key for t in IDRIS_V4_ANTI_BAIT_TRIGGERS) and any(
+                s in key for s in IDRIS_V4_ANTI_BAIT_SUFFIXES
+            ):
+                entry.value = "0.600000"
+                stats["anti_bait"] += 1
+            elif self.is_probability_key(key):
+                entry.value = "0.980000"
+                stats["probs"] += 1
+            elif key in ("蓝顶时机修正", "嫖刀时机修正"):
+                val = float(entry.value)
+                entry.value = (
+                    f"{max(0.018, val * 0.55):.6f}" if val != 0.0 else "0.000000"
+                )
+                if val != 0.0:
+                    stats["timing_scaled"] += 1
+            elif key in ("敌人延迟", "额外时间"):
+                val = float(entry.value)
+                entry.value = (
+                    f"{max(0.020, val * 0.58):.6f}" if val != 0.0 else "0.000000"
+                )
+                if val != 0.0:
+                    stats["timing_scaled"] += 1
+            elif sec in (
+                IDRIS_V4_WEAPON_HIGH | IDRIS_V4_WEAPON_LOW | IDRIS_V4_WEAPON_MID
+            ):
+                if "范围" in key or "距离" in key or "range" in key.lower():
+                    val = float(entry.value)
+                    mult = (
+                        1.16
+                        if sec in IDRIS_V4_WEAPON_HIGH
+                        else (1.08 if sec in IDRIS_V4_WEAPON_LOW else 1.12)
+                    )
+                    entry.value = f"{val * mult:.6f}"
+                    if val != 0.0:
+                        stats["weapon_ranges"] += 1
+                elif "延迟" in key or "delay" in key.lower() or "时间" in key:
+                    val = float(entry.value)
+                    entry.value = (
+                        f"{max(0.020, val * 0.58):.6f}" if val != 0.0 else "0.000000"
+                    )
+                    if val != 0.0:
+                        stats["timing_scaled"] += 1
 
         if preserve_byte_length:
             cur_len = len(self.to_gb_bytes())
@@ -3866,6 +4109,157 @@ def verify_iron_parry_1v3_outputs(input_dir: Path, output_dir: Path) -> None:
     verify_style_preserved(input_dir, output_dir)
 
 
+def verify_idris_full_loop_v4_outputs(input_dir: Path, output_dir: Path) -> None:
+    in_cfg_path = input_dir / "config.cfg"
+    out_cfg_path = output_dir / "config.cfg"
+    if not out_cfg_path.is_file():
+        raise FileNotFoundError(f"Missing tuned file: {out_cfg_path}")
+
+    in_cfg_raw = in_cfg_path.read_bytes()
+    out_cfg_raw = out_cfg_path.read_bytes()
+    in_cfg = ConfigDocument.parse(in_cfg_raw)
+    out_cfg = ConfigDocument.parse(out_cfg_raw)
+
+    expected_cfg = ConfigDocument.parse(in_cfg_raw)
+    expected_cfg.apply_idris_full_loop_v4(preserve_byte_length=True)
+    expected_cfg_raw = expected_cfg.serialize()
+    if out_cfg_raw != expected_cfg_raw:
+        raise AssertionError(
+            f"config.cfg idris-full-loop-v4 mismatch: {len(out_cfg_raw)} bytes != expected {len(expected_cfg_raw)} bytes"
+        )
+    if len(out_cfg_raw) != len(in_cfg_raw):
+        raise AssertionError(
+            f"config.cfg byte length mismatch: {len(out_cfg_raw)} != {len(in_cfg_raw)}"
+        )
+    if len(in_cfg.entries) != len(out_cfg.entries):
+        raise AssertionError(
+            f"config.cfg line count changed: {len(in_cfg.entries)} -> {len(out_cfg.entries)}"
+        )
+
+    print(
+        f"[PASS] idris-full-loop-v4 config.cfg: {len(out_cfg_raw)} bytes "
+        f"(delta=0, trailing_nl={out_cfg.trailing_newlines})"
+    )
+
+    for schema in BINARY_SCHEMAS:
+        in_path = input_dir / schema.filename
+        out_path = output_dir / schema.filename
+        if not out_path.is_file():
+            raise FileNotFoundError(f"Missing tuned file: {out_path}")
+
+        in_raw = in_path.read_bytes()
+        out_raw = out_path.read_bytes()
+        if len(in_raw) != len(out_raw):
+            raise AssertionError(
+                f"{schema.filename}: byte length mismatch {len(in_raw)} -> {len(out_raw)}"
+            )
+        if (len(out_raw) - 4) % schema.record_stride != 0:
+            raise AssertionError(f"{schema.filename}: alignment/stride check failed")
+
+        in_tbl = BinaryTable.parse(in_raw, schema)
+        out_tbl = BinaryTable.parse(out_raw, schema)
+        if in_tbl.count != out_tbl.count:
+            raise AssertionError(
+                f"{schema.filename}: count mismatch {in_tbl.count} -> {out_tbl.count}"
+            )
+
+        num_slots = (schema.record_stride - schema.str_bytes) // 4
+        is_learned = schema.filename == "learned.bin"
+        range_checked = 0
+        angle_updated = 0
+        delay_scaled = 0
+        artifacts_preserved = 0
+
+        for idx, (orig_rec, tuned_rec) in enumerate(
+            zip(in_tbl.records, out_tbl.records)
+        ):
+            if orig_rec.raw_name_buf != tuned_rec.raw_name_buf:
+                raise AssertionError(
+                    f"{schema.filename}[{idx}] UTF-16LE name buffer altered"
+                )
+            for slot in range(num_slots):
+                in_slot = orig_rec.get_raw_slot(slot)
+                out_slot = tuned_rec.get_raw_slot(slot)
+                if slot == schema.range_index:
+                    if BinaryRecord.is_valid_positive_float(in_slot):
+                        orig_r = orig_rec.get_float(slot)
+                        if is_learned:
+                            expected_r = orig_r * IDRIS_V4_LEARNED_RANGE_MULT
+                        elif (
+                            any(p in orig_rec.name.lower() for p in IDRIS_V4_SOULJADE_PATTERNS)
+                            or orig_r >= 7.5
+                        ):
+                            expected_r = min(
+                                IDRIS_V4_SKILL_COMBO_SOULJADE_CAP,
+                                orig_r * IDRIS_V4_SKILL_COMBO_SOULJADE_MULT,
+                            )
+                        else:
+                            expected_r = orig_r * IDRIS_V4_SKILL_COMBO_BASE_MULT
+                        expected = float32_roundtrip(expected_r)
+                        actual = tuned_rec.get_float(slot)
+                        if not math.isclose(actual, expected, rel_tol=1e-6, abs_tol=1e-6):
+                            raise AssertionError(
+                                f"{schema.filename}[{idx}] range mismatch: {actual} != {expected}"
+                            )
+                        range_checked += 1
+                    elif in_slot != out_slot:
+                        raise AssertionError(
+                            f"{schema.filename}[{idx}] zero/sentinel range slot changed"
+                        )
+                elif slot == schema.angle_index:
+                    orig_ang = orig_rec.get_float(slot)
+                    expected_ang = (
+                        float32_roundtrip(IDRIS_V4_ANGLE_TARGET)
+                        if orig_ang <= IDRIS_V4_ANGLE_TARGET
+                        else orig_ang
+                    )
+                    actual_ang = tuned_rec.get_float(slot)
+                    if not math.isclose(
+                        actual_ang, expected_ang, rel_tol=1e-6, abs_tol=1e-6
+                    ):
+                        raise AssertionError(
+                            f"{schema.filename}[{idx}] angle mismatch: {actual_ang} != {expected_ang}"
+                        )
+                    if expected_ang != orig_ang:
+                        angle_updated += 1
+                elif slot == schema.delay_index:
+                    if BinaryRecord.is_valid_positive_float(in_slot):
+                        expected_d = float32_roundtrip(
+                            max(
+                                IDRIS_V4_DELAY_FLOOR_MS,
+                                orig_rec.get_float(slot) * IDRIS_V4_DELAY_SCALE,
+                            )
+                        )
+                        actual_d = tuned_rec.get_float(slot)
+                        if not math.isclose(
+                            actual_d, expected_d, rel_tol=1e-6, abs_tol=1e-6
+                        ):
+                            raise AssertionError(
+                                f"{schema.filename}[{idx}] delayMs mismatch: {actual_d} != {expected_d}"
+                            )
+                        delay_scaled += 1
+                    else:
+                        if in_slot != out_slot:
+                            raise AssertionError(
+                                f"{schema.filename}[{idx}] zero/artifact delay slot altered"
+                            )
+                        if orig_rec.get_uint32(slot) != 0:
+                            artifacts_preserved += 1
+                else:
+                    if in_slot != out_slot:
+                        raise AssertionError(
+                            f"{schema.filename}[{idx}] preserved slot {slot} modified"
+                        )
+
+        print(
+            f"[PASS] idris-full-loop-v4 {schema.filename}: {len(out_raw)} bytes, records={out_tbl.count}, "
+            f"ranges={range_checked}, angles_updated={angle_updated}, delays_scaled={delay_scaled}, "
+            f"artifacts_preserved={artifacts_preserved}"
+        )
+
+    verify_style_preserved(input_dir, output_dir)
+
+
 def generate_tuned_output(
     input_dir: Path,
     output_dir: Path,
@@ -4279,6 +4673,43 @@ def generate_iron_parry_1v3_output(input_dir: Path, output_dir: Path) -> None:
     )
 
 
+def generate_idris_full_loop_v4_output(input_dir: Path, output_dir: Path) -> None:
+    output_dir.mkdir(parents=True, exist_ok=True)
+
+    cfg_raw = (input_dir / "config.cfg").read_bytes()
+    cfg_doc = ConfigDocument.parse(cfg_raw)
+    stats = cfg_doc.apply_idris_full_loop_v4(preserve_byte_length=True)
+    cfg_out = cfg_doc.serialize()
+    (output_dir / "config.cfg").write_bytes(cfg_out)
+    print(
+        f"[WRITE] {output_dir / 'config.cfg'} (idris-full-loop-v4): {len(cfg_out)} bytes "
+        f"(ranged_tuned={stats['ranged_tuned']}, bools_enabled={stats['bools_enabled']}, "
+        f"bools_disabled={stats['bools_disabled']}, timing_scaled={stats['timing_scaled']}, "
+        f"anti_bait={stats['anti_bait']}, weapon_ranges={stats['weapon_ranges']})"
+    )
+
+    for schema in BINARY_SCHEMAS:
+        raw = (input_dir / schema.filename).read_bytes()
+        table = BinaryTable.parse(raw, schema)
+        r_cnt, a_cnt, d_cnt = table.apply_idris_full_loop_v4()
+        out_bytes = table.serialize()
+        (output_dir / schema.filename).write_bytes(out_bytes)
+        print(
+            f"[WRITE] {output_dir / schema.filename} (idris-full-loop-v4): {len(out_bytes)} bytes "
+            f"(records={table.count}, ranges={r_cnt}, angles_updated={a_cnt}, "
+            f"delays_scaled={d_cnt})"
+        )
+
+    style_raw = (input_dir / "Style.bin").read_bytes()
+    style_tbl = StyleTable.parse(style_raw)
+    style_out = style_tbl.serialize()
+    (output_dir / "Style.bin").write_bytes(style_out)
+    print(
+        f"[WRITE] {output_dir / 'Style.bin'} (idris-full-loop-v4): {len(style_out)} bytes "
+        f"(rgba_vectors={len(style_tbl.colors)}, preserved=True)"
+    )
+
+
 def detect_preset_mode(input_dir: Path, output_dir: Path) -> str:
     in_cfg_path = input_dir / "config.cfg"
     out_cfg_path = output_dir / "config.cfg"
@@ -4287,6 +4718,11 @@ def detect_preset_mode(input_dir: Path, output_dir: Path) -> str:
 
     in_cfg_raw = in_cfg_path.read_bytes()
     out_cfg_raw = out_cfg_path.read_bytes()
+
+    idris_v4_cfg = ConfigDocument.parse(in_cfg_raw)
+    idris_v4_cfg.apply_idris_full_loop_v4(preserve_byte_length=True)
+    if out_cfg_raw == idris_v4_cfg.serialize():
+        return "idris-full-loop-v4"
 
     iron_parry_cfg = ConfigDocument.parse(in_cfg_raw)
     iron_parry_cfg.apply_iron_parry_1v3(preserve_byte_length=True)
@@ -4464,6 +4900,15 @@ def build_arg_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--idris-full-loop-v4",
+        action="store_true",
+        help=(
+            "Apply idris-full-loop-v4 preset: grapple auto-aim + 10-20m bow/gun headshot mini-stun loop, "
+            "double-jump/air-parry (180.0 deg, 14m multi-target), 45ms lateral dodge, anti-bait 0.60, "
+            "gold/purple focus dodge, per-weapon melee tuning, and Souljade/learned.bin binary scaling"
+        ),
+    )
+    parser.add_argument(
         "--verify",
         action="store_true",
         help="Verify lossless round-trip serialization and validate tuned_output/ structural integrity",
@@ -4488,13 +4933,14 @@ def main(argv: list[str] | None = None) -> int:
             args.safe_promax,
             args.ultra_stable,
             args.iron_parry_1v3,
+            args.idris_full_loop_v4,
         ]
     )
     if preset_flags > 1:
         parser.error(
             "--super-preset, --beast-ranged, --balanced-combat, --clutch-1v3, "
             "--full-1v3-master, --clean-parry-v2, --parry-promax-vip, --safe-promax, "
-            "--ultra-stable, and --iron-parry-1v3 are mutually exclusive"
+            "--ultra-stable, --iron-parry-1v3, and --idris-full-loop-v4 are mutually exclusive"
         )
     if preset_flags and explicit_scales:
         parser.error("Preset flags cannot be combined with --delay-scale or --range-mult")
@@ -4509,7 +4955,9 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.verify:
         verify_roundtrip(args.input_dir)
-        if args.iron_parry_1v3:
+        if args.idris_full_loop_v4:
+            mode = "idris-full-loop-v4"
+        elif args.iron_parry_1v3:
             mode = "iron-parry-1v3"
         elif args.ultra_stable:
             mode = "ultra-stable"
@@ -4534,7 +4982,9 @@ def main(argv: list[str] | None = None) -> int:
         else:
             mode = detect_preset_mode(args.input_dir, args.output_dir)
 
-        if mode == "iron-parry-1v3":
+        if mode == "idris-full-loop-v4":
+            verify_idris_full_loop_v4_outputs(input_dir=args.input_dir, output_dir=args.output_dir)
+        elif mode == "iron-parry-1v3":
             verify_iron_parry_1v3_outputs(input_dir=args.input_dir, output_dir=args.output_dir)
         elif mode == "ultra-stable":
             verify_ultra_stable_outputs(input_dir=args.input_dir, output_dir=args.output_dir)
@@ -4562,6 +5012,10 @@ def main(argv: list[str] | None = None) -> int:
                 range_mult=range_mult,
             )
         print("[OK] All schema integrity checks passed.")
+        return 0
+
+    if args.idris_full_loop_v4:
+        generate_idris_full_loop_v4_output(input_dir=args.input_dir, output_dir=args.output_dir)
         return 0
 
     if args.iron_parry_1v3:
