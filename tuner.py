@@ -5065,6 +5065,119 @@ def run_auto_setup(base_dir: Path, output_dir: Path) -> None:
 
 
 def _write_crlf_bat_files(base_dir: Path) -> None:
+    ps_netcafe_setup = (
+        "$ErrorActionPreference='SilentlyContinue';"
+        "$q=[char]34;"
+        "$base=(Get-Location).Path;"
+        "$regBak=Join-Path $base 'gfx_backup.reg';"
+        "if(-not (Test-Path $regBak)){reg export 'HKCU\\Software\\24Entertainment\\Naraka' $regBak /y | Out-Null};"
+        "$rp='HKCU:\\Software\\24Entertainment\\Naraka';"
+        "if(Test-Path $rp){"
+        "$props=Get-ItemProperty -Path $rp;"
+        "foreach($p in $props.PSObject.Properties){"
+        "$n=$p.Name.ToLower();"
+        "if($n -match 'quality|shadow|antialiasing|postprocess|motionblur|bloom|ambientocclusion|volumetric|reflection'){Set-ItemProperty -Path $rp -Name $p.Name -Value 0}"
+        "elseif($n -match 'renderscale|render_scale'){Set-ItemProperty -Path $rp -Name $p.Name -Value 80}"
+        "}"
+        "};"
+        "$opts='-force-d3d11 -high -USEALLAVAILABLECORES';"
+        "$sr=@((Join-Path ${env:ProgramFiles(x86)} 'Steam\\userdata'),(Join-Path $env:ProgramFiles 'Steam\\userdata'));"
+        "foreach($r in $sr){"
+        "if(Test-Path $r){"
+        "Get-ChildItem -Path $r -Filter 'localconfig.vdf' -Recurse | ForEach-Object{"
+        "$bk=$_.FullName+'.bak';if(-not (Test-Path $bk)){Copy-Item $_.FullName $bk};"
+        "$t=Get-Content $_.FullName -Raw;"
+        "$appKey=$q+'1203220'+$q;"
+        "$optKey=$q+'LaunchOptions'+$q;"
+        "if($t -match $appKey){"
+        "$pat='('+$appKey+'\\s*\\{[^}]*?'+$optKey+'\\s*'+$q+')([^'+$q+']*)('+$q+')';"
+        "if($t -match $pat){$t=[regex]::Replace($t,$pat,('${1}'+$opts+'${3}'),1)}"
+        "else{$tc=[char]9;$insPat='('+$appKey+'\\s*\\{)';$t=[regex]::Replace($t,$insPat,('${1}'+[Environment]::NewLine+($tc*6)+$optKey+$tc+$tc+$q+$opts+$q),1)};"
+        "Set-Content -Path $_.FullName -Value $t -Encoding UTF8"
+        "}"
+        "}"
+        "}"
+        "};"
+        "$ws=New-Object -ComObject WScript.Shell;"
+        "$lnk=$ws.CreateShortcut((Join-Path $base 'Choi_Naraka_FPS_Cao.lnk'));"
+        "$lnk.TargetPath='steam://rungameid/1203220//'+$opts;$lnk.Save();"
+        "$req=@('config.cfg','SkillInfos.bin','ComboInfos.bin','learned.bin','Style.bin');"
+        "$outDir=Join-Path $base 'tuned_output';"
+        "if(Test-Path $outDir){"
+        "$roots=@((Split-Path $base -Parent),(Join-Path $env:USERPROFILE 'Desktop'),(Join-Path $env:USERPROFILE 'Downloads'));"
+        "foreach($rt in $roots){"
+        "if(Test-Path $rt){"
+        "Get-ChildItem -Path $rt -Directory -Depth 2 | Where-Object{$_.FullName -ne $base -and $_.FullName -ne $outDir} | ForEach-Object{"
+        "if((Test-Path (Join-Path $_.FullName 'SkillInfos.bin')) -and (Test-Path (Join-Path $_.FullName 'learned.bin'))){"
+        "$bk=Join-Path $_.FullName 'backup_old_config';New-Item -ItemType Directory -Force -Path $bk | Out-Null;"
+        "foreach($f in $req){$d=Join-Path $_.FullName $f;if((Test-Path $d) -and -not (Test-Path (Join-Path $bk $f))){Copy-Item $d (Join-Path $bk $f)};Copy-Item (Join-Path $outDir $f) $d -Force};"
+        "Write-Host ('[DEPLOY] Da chep 5 file sang '+$_.FullName)"
+        "}"
+        "}"
+        "}"
+        "}"
+        "}"
+    )
+
+    ps_netcafe_npi = (
+        "$ErrorActionPreference='SilentlyContinue';"
+        "$q=[char]34;"
+        "$base=(Get-Location).Path;"
+        "$nip=Join-Path $base 'naraka_potato.nip';"
+        "$npi=$null;"
+        "foreach($r in @((Join-Path $base 'tools'),$base,(Join-Path $env:USERPROFILE 'Desktop'),(Join-Path $env:USERPROFILE 'Downloads'))){"
+        "if(Test-Path $r){$npi=Get-ChildItem -Path $r -Filter 'nvidiaProfileInspector.exe' -Recurse | Select-Object -First 1;if($npi){break}}"
+        "};"
+        "if(-not $npi){"
+        "try{"
+        "$rel=Invoke-RestMethod 'https://api.github.com/repos/Orbmu2k/nvidiaProfileInspector/releases/latest' -TimeoutSec 15;"
+        "$zurl=($rel.assets | Where-Object{$_.name -like '*.zip'} | Select-Object -First 1).browser_download_url;"
+        "if($zurl){$nd=Join-Path $base 'tools\\npi';New-Item -ItemType Directory -Force -Path $nd | Out-Null;$zp=Join-Path $nd 'npi.zip';Invoke-WebRequest $zurl -OutFile $zp -TimeoutSec 20;Expand-Archive -Path $zp -DestinationPath $nd -Force;$npi=Get-ChildItem -Path $nd -Filter 'nvidiaProfileInspector.exe' -Recurse | Select-Object -First 1}"
+        "}catch{}"
+        "};"
+        "if($npi -and (Test-Path $nip)){Start-Process -FilePath $npi.FullName -ArgumentList ('-silentImport '+$q+$nip+$q) -Wait -WindowStyle Hidden;Write-Host ('[OK] Da nap naraka_potato.nip qua '+$npi.Name)}else{Write-Host '[CANH BAO] Khong tim thay nvidiaProfileInspector.exe - bo qua nap NVIDIA profile.'}"
+    )
+
+    ps_netcafe_boost = (
+        "$ErrorActionPreference='SilentlyContinue';"
+        "$q=[char]34;"
+        "$cs=('using System;using System.Runtime.InteropServices;public static class Win32Boost{'+"
+        "'[DllImport('+$q+'winmm.dll'+$q+')]public static extern uint timeBeginPeriod(uint u);'+"
+        "'[DllImport('+$q+'winmm.dll'+$q+')]public static extern uint timeEndPeriod(uint u);'+"
+        "'[DllImport('+$q+'dnsapi.dll'+$q+',EntryPoint='+$q+'DnsFlushResolverCache'+$q+')]public static extern bool DnsFlushResolverCache();'+"
+        "'[DllImport('+$q+'psapi.dll'+$q+')]public static extern bool EmptyWorkingSet(IntPtr h);}');"
+        "Add-Type -TypeDefinition $cs;"
+        "$fr=0;[int64]$bf=0;"
+        "foreach($d in @((Join-Path $env:LOCALAPPDATA 'NVIDIA\\DXCache'),(Join-Path $env:LOCALAPPDATA 'NVIDIA\\GLCache'),(Join-Path $env:LOCALAPPDATA 'D3DSCache'),(Join-Path $env:LOCALAPPDATA '24Entertainment\\Naraka\\Crashes'))){"
+        "if(Test-Path $d){Get-ChildItem -Path $d -Recurse -Force -File | ForEach-Object{try{$s=$_.Length;Remove-Item $_.FullName -Force -ErrorAction Stop;$fr++;$bf+=$s}catch{}}}"
+        "};"
+        "if(Test-Path $env:TEMP){$cut=(Get-Date).AddHours(-1);Get-ChildItem -Path $env:TEMP -Recurse -Force -File | Where-Object{$_.LastWriteTime -lt $cut} | ForEach-Object{try{$s=$_.Length;Remove-Item $_.FullName -Force -ErrorAction Stop;$fr++;$bf+=$s}catch{}}};"
+        "Write-Host ('[Module A] Da xoa {0} file rac, giai phong {1:N2} MB.' -f $fr,($bf/1MB));"
+        "Write-Host ('[Module B] DnsFlushResolverCache: {0}' -f [Win32Boost]::DnsFlushResolverCache());"
+        "$ob=Get-CimInstance Win32_OperatingSystem;$fb=$ob.FreePhysicalMemory*1KB;"
+        "$rp='HKCU:\\Software\\Policies\\Google\\Chrome';if(-not (Test-Path $rp)){New-Item -Path $rp -Force | Out-Null};Set-ItemProperty -Path $rp -Name 'BackgroundModeEnabled' -Type DWord -Value 0;"
+        "$bl=@('chrome','ChromeEnterpriseCompanion','GoogleUpdate','lghub','lghub_agent','lghub_system_tray','lghub_updater');"
+        "$kp=@('Discord','steam','explorer','NarakaBladepoint','powershell','pwsh');"
+        "Get-Process | ForEach-Object{if($bl -contains $_.ProcessName){try{$_.Kill()}catch{}}elseif(-not ($kp -contains $_.ProcessName) -and $_.Id -gt 4){try{[Win32Boost]::EmptyWorkingSet($_.Handle)|Out-Null}catch{}}};"
+        "$oa=Get-CimInstance Win32_OperatingSystem;$tg=($oa.TotalVisibleMemorySize*1KB)/1GB;$fa=$oa.FreePhysicalMemory*1KB;"
+        "Write-Host ('[Module C] Total RAM: {0:N2} GB | Free truoc: {1:N2} GB | Free sau: {2:N2} GB | Giai phong: {3:+0.00;-0.00;0.00} GB' -f $tg,($fb/1GB),($fa/1GB),(($fa-$fb)/1GB));"
+        "[Win32Boost]::timeBeginPeriod(1)|Out-Null;"
+        "Write-Host '[HOLD] Dang giu timer 1.0 ms va uu tien High cho NarakaBladepoint. Bam Ctrl+C de thoat.';"
+        "try{while($true){Get-Process -Name 'NarakaBladepoint' -ErrorAction SilentlyContinue | ForEach-Object{try{$_.PriorityClass='High'}catch{}};Start-Sleep -Seconds 5}}finally{[Win32Boost]::timeEndPeriod(1)|Out-Null}"
+    )
+
+    ps_restore_locallow = (
+        "$ErrorActionPreference='SilentlyContinue';"
+        "$ll=Join-Path $env:USERPROFILE 'AppData\\LocalLow\\24Entertainment\\Naraka';"
+        "if(Test-Path $ll){Get-ChildItem -Path $ll -Filter '*.bak' -Recurse | ForEach-Object{$o=$_.FullName.Substring(0,$_.FullName.Length-4);Copy-Item $_.FullName $o -Force;Write-Host ('[OK] Da khoi phuc '+$o)}}"
+    )
+
+    ps_restore_steam = (
+        "$ErrorActionPreference='SilentlyContinue';"
+        "$roots=@((Join-Path ${env:ProgramFiles(x86)} 'Steam\\userdata'),(Join-Path $env:ProgramFiles 'Steam\\userdata'));"
+        "foreach($r in $roots){if(Test-Path $r){Get-ChildItem -Path $r -Filter 'localconfig.vdf.bak' -Recurse | ForEach-Object{$o=$_.FullName.Substring(0,$_.FullName.Length-4);Copy-Item $_.FullName $o -Force;Write-Host ('[OK] Da khoi phuc '+$o)}}}"
+    )
+
     toi_uu_lines = [
         "@echo off",
         "chcp 65001 >nul",
@@ -5077,77 +5190,190 @@ def _write_crlf_bat_files(base_dir: Path) -> None:
         "    exit /b",
         ")",
         'cd /d "%~dp0"',
-        "title Idris All-in-One 1-Click Optimizer",
+        "title Idris All-in-One 1-Click Optimizer - Net Cafe Ready",
         "",
-        "echo [1/5] Kiem tra Python va tuner.py...",
-        "where python >nul 2>nul",
+        "set \"RUNNER_MODE=NONE\"",
+        "set \"PY_CMD=\"",
+        "",
+        'if exist "%~dp0tuner.exe" (',
+        "    set \"RUNNER_MODE=EXE\"",
+        "    echo [INFO] Uu tien 1: Phat hien tuner.exe doc lap.",
+        "    goto :runner_ready",
+        ")",
+        "",
+        'if not exist "%~dp0tuner.py" goto :check_netcafe',
+        "",
+        'python -c "import sys" >nul 2>nul',
+        "if not errorlevel 1 (",
+        "    set \"RUNNER_MODE=PY\"",
+        "    set \"PY_CMD=python\"",
+        "    echo [INFO] Uu tien 2: Phat hien python he thong va tuner.py.",
+        "    goto :runner_ready",
+        ")",
+        "",
+        'py -3 -c "import sys" >nul 2>nul',
+        "if not errorlevel 1 (",
+        "    set \"RUNNER_MODE=PY\"",
+        "    set \"PY_CMD=py -3\"",
+        "    echo [INFO] Uu tien 2: Phat hien py -3 he thong va tuner.py.",
+        "    goto :runner_ready",
+        ")",
+        "",
+        ":check_netcafe",
+        'if not exist "%~dp0tuned_output\\config.cfg" goto :missing_runner_and_bundle',
+        'if not exist "%~dp0tuned_output\\SkillInfos.bin" goto :missing_runner_and_bundle',
+        'if not exist "%~dp0tuned_output\\ComboInfos.bin" goto :missing_runner_and_bundle',
+        'if not exist "%~dp0tuned_output\\learned.bin" goto :missing_runner_and_bundle',
+        'if not exist "%~dp0tuned_output\\Style.bin" goto :missing_runner_and_bundle',
+        "set \"RUNNER_MODE=NETCAFE\"",
+        "echo [INFO] May khong co Python - Su dung bo 5 file cau hinh da xuat san trong tuned_output\\",
+        "goto :runner_ready",
+        "",
+        ":missing_runner_and_bundle",
+        "echo [LOI] Khong tim thay tuner.exe, Python va thieu du 5 tep trong tuned_output\\",
+        "goto :fail",
+        "",
+        ":runner_ready",
+        "echo.",
+        "echo [1/5] Chuan bi bo 5 file cau hinh toi uu...",
+        'if "%RUNNER_MODE%"=="EXE" goto :step1_exe',
+        'if "%RUNNER_MODE%"=="PY" goto :step1_py',
+        "echo [INFO] Che do Quan Net - Dung truc tiep bo 5 file da xuat san trong tuned_output\\",
+        "goto :step2",
+        "",
+        ":step1_exe",
+        'if not exist "%~dp0config.cfg" goto :step1_skip',
+        'if not exist "%~dp0SkillInfos.bin" goto :step1_skip',
+        '"%~dp0tuner.exe" --idris-full-loop-v4',
         "if errorlevel 1 (",
-        "    echo [LOI] Khong tim thay python trong PATH.",
+        "    echo [LOI] tuner.exe --idris-full-loop-v4 that bai.",
         "    goto :fail",
         ")",
-        'if not exist "%~dp0tuner.py" (',
-        "    echo [LOI] Khong tim thay tuner.py",
-        "    goto :fail",
-        ")",
-        'python "%~dp0tuner.py" --idris-full-loop-v4',
+        "goto :step2",
+        "",
+        ":step1_py",
+        'if not exist "%~dp0config.cfg" goto :step1_skip',
+        'if not exist "%~dp0SkillInfos.bin" goto :step1_skip',
+        '%PY_CMD% "%~dp0tuner.py" --idris-full-loop-v4',
         "if errorlevel 1 (",
         "    echo [LOI] tuner.py --idris-full-loop-v4 that bai.",
         "    goto :fail",
         ")",
+        "goto :step2",
         "",
-        "echo [2/5] Ap dung Potato Graphics va Steam Launch Options...",
-        'python "%~dp0tuner.py" --potato-fps --auto-setup',
+        ":step1_skip",
+        "echo [INFO] Bo qua tao lai preset vi su dung san tuned_output\\",
+        "",
+        ":step2",
+        "echo.",
+        "echo [2/5] Ap dung Potato Graphics, Steam Launch Options va chep bo 5 file...",
+        'if "%RUNNER_MODE%"=="EXE" (',
+        '    "%~dp0tuner.exe" --potato-fps --auto-setup',
+        "    if errorlevel 1 (",
+        "        echo [LOI] tuner.exe --potato-fps --auto-setup that bai.",
+        "        goto :fail",
+        "    )",
+        "    goto :step3",
+        ")",
+        'if "%RUNNER_MODE%"=="PY" (',
+        '    %PY_CMD% "%~dp0tuner.py" --potato-fps --auto-setup',
+        "    if errorlevel 1 (",
+        "        echo [LOI] tuner.py --potato-fps --auto-setup that bai.",
+        "        goto :fail",
+        "    )",
+        "    goto :step3",
+        ")",
+        f'powershell -NoProfile -ExecutionPolicy Bypass -Command "{ps_netcafe_setup}"',
         "if errorlevel 1 (",
-        "    echo [LOI] tuner.py --potato-fps --auto-setup that bai.",
+        "    echo [LOI] Loi khi chay buoc toi uu PowerShell cho may Quan Net.",
         "    goto :fail",
         ")",
         "",
+        ":step3",
+        "echo.",
         "echo [3/5] Kiem tra NVIDIA Profile Inspector va naraka_potato.nip...",
         'if not exist "%~dp0naraka_potato.nip" (',
         "    echo [CANH BAO] Khong tim thay naraka_potato.nip",
-        ") else if exist \"%~dp0tools\\npi\\nvidiaProfileInspector.exe\" (",
-        '    "%~dp0tools\\npi\\nvidiaProfileInspector.exe" -silentImport "%~dp0naraka_potato.nip"',
-        ") else if exist \"%~dp0nvidiaProfileInspector.exe\" (",
-        '    "%~dp0nvidiaProfileInspector.exe" -silentImport "%~dp0naraka_potato.nip"',
-        ") else (",
-        "    echo [CANH BAO] Khong tim thay nvidiaProfileInspector.exe",
+        "    goto :step4",
         ")",
+        'if exist "%~dp0tools\\npi\\nvidiaProfileInspector.exe" (',
+        '    "%~dp0tools\\npi\\nvidiaProfileInspector.exe" -silentImport "%~dp0naraka_potato.nip"',
+        "    goto :step4",
+        ")",
+        'if exist "%~dp0nvidiaProfileInspector.exe" (',
+        '    "%~dp0nvidiaProfileInspector.exe" -silentImport "%~dp0naraka_potato.nip"',
+        "    goto :step4",
+        ")",
+        f'powershell -NoProfile -ExecutionPolicy Bypass -Command "{ps_netcafe_npi}"',
         "",
-        "echo [4/5] Kiem tra bo 5 tep trong tuned_output...",
+        ":step4",
+        "echo.",
+        "echo [4/5] Kiem tra day du 5 tep trong tuned_output\\...",
         'if not exist "%~dp0tuned_output\\config.cfg" (',
-        "    echo [LOI] Khong tim thay tuned_output\\config.cfg",
+        "    echo [LOI] Thieu tuned_output\\config.cfg",
         "    goto :fail",
         ")",
+        'if not exist "%~dp0tuned_output\\SkillInfos.bin" (',
+        "    echo [LOI] Thieu tuned_output\\SkillInfos.bin",
+        "    goto :fail",
+        ")",
+        'if not exist "%~dp0tuned_output\\ComboInfos.bin" (',
+        "    echo [LOI] Thieu tuned_output\\ComboInfos.bin",
+        "    goto :fail",
+        ")",
+        'if not exist "%~dp0tuned_output\\learned.bin" (',
+        "    echo [LOI] Thieu tuned_output\\learned.bin",
+        "    goto :fail",
+        ")",
+        'if not exist "%~dp0tuned_output\\Style.bin" (',
+        "    echo [LOI] Thieu tuned_output\\Style.bin",
+        "    goto :fail",
+        ")",
+        "echo [OK] Du 5/5 tep cau hinh trong tuned_output\\",
         "",
+        ":step5",
+        "echo.",
         "echo [5/5] Khoi chay Win32 Booster...",
         'if exist "%~dp0idris_booster.exe" (',
         '    "%~dp0idris_booster.exe" %*',
+        "    if errorlevel 1 (",
+        "        echo [LOI] idris_booster.exe ket thuc voi ma loi.",
+        "        goto :fail",
+        "    )",
         "    goto :done",
         ")",
-        'if not exist "%~dp0idris_booster.cpp" (',
-        "    echo [CANH BAO] Khong tim thay idris_booster.exe va idris_booster.cpp, dung tuner.py --boost-all.",
-        '    python "%~dp0tuner.py" --boost-all',
+        'if exist "%~dp0idris_booster.cpp" (',
+        "    where g++ >nul 2>nul",
+        "    if not errorlevel 1 (",
+        '        g++ -O2 -static -std=c++17 "%~dp0idris_booster.cpp" -o "%~dp0idris_booster.exe" -lwinmm -lpsapi -ladvapi32',
+        '        if exist "%~dp0idris_booster.exe" (',
+        '            "%~dp0idris_booster.exe" %*',
+        "            goto :done",
+        "        )",
+        "    )",
+        ")",
+        'if "%RUNNER_MODE%"=="EXE" (',
+        '    "%~dp0tuner.exe" --boost-all',
         "    if errorlevel 1 goto :fail",
         "    goto :done",
         ")",
-        "where g++ >nul 2>nul",
-        "if not errorlevel 1 (",
-        '    g++ -O2 -static -std=c++17 "%~dp0idris_booster.cpp" -o "%~dp0idris_booster.exe" -lwinmm -lpsapi -ladvapi32',
-        '    if exist "%~dp0idris_booster.exe" (',
-        '        "%~dp0idris_booster.exe" %*',
-        "        goto :done",
-        "    )",
+        'if "%RUNNER_MODE%"=="PY" (',
+        '    %PY_CMD% "%~dp0tuner.py" --boost-all',
+        "    if errorlevel 1 goto :fail",
+        "    goto :done",
         ")",
-        'python "%~dp0tuner.py" --boost-all',
+        f'powershell -NoProfile -ExecutionPolicy Bypass -Command "{ps_netcafe_boost}"',
         "if errorlevel 1 goto :fail",
         "",
         ":done",
+        "echo.",
         "echo [HOAN TAT] Da toi uu xong.",
         "echo.",
         "pause",
         "exit /b 0",
         "",
         ":fail",
+        "echo.",
         "echo [THAT BAI] Vui long kiem tra thong bao loi o tren.",
         "echo.",
         "pause",
@@ -5180,44 +5406,74 @@ def _write_crlf_bat_files(base_dir: Path) -> None:
         "    echo [INFO] Khong tim thay gfx_backup.reg",
         ")",
         "",
-        "echo [2/3] Khoi phuc qua tuner.py --restore-gfx...",
-        "where python >nul 2>nul",
-        "if not errorlevel 1 (",
-        '    if exist "%~dp0tuner.py" (',
-        '        python "%~dp0tuner.py" --restore-gfx',
-        "        if errorlevel 1 (",
-        "            echo [LOI] tuner.py --restore-gfx that bai.",
-        "            goto :fail",
-        "        )",
-        "    ) else (",
-        "        echo [CANH BAO] Khong tim thay tuner.py",
+        "echo [2/3] Khoi phuc cau hinh LocalLow 3 tang...",
+        'if exist "%~dp0tuner.exe" (',
+        '    "%~dp0tuner.exe" --restore-gfx',
+        "    if errorlevel 1 (",
+        "        echo [LOI] tuner.exe --restore-gfx that bai.",
+        "        goto :fail",
         "    )",
-        ") else (",
-        "    echo [CANH BAO] Khong tim thay python trong PATH.",
+        "    goto :step3_restore",
+        ")",
+        'if not exist "%~dp0tuner.py" goto :restore_netcafe',
+        'python -c "import sys" >nul 2>nul',
+        "if not errorlevel 1 (",
+        '    python "%~dp0tuner.py" --restore-gfx',
+        "    if errorlevel 1 (",
+        "        echo [LOI] python tuner.py --restore-gfx that bai.",
+        "        goto :fail",
+        "    )",
+        "    goto :step3_restore",
+        ")",
+        'py -3 -c "import sys" >nul 2>nul',
+        "if not errorlevel 1 (",
+        '    py -3 "%~dp0tuner.py" --restore-gfx',
+        "    if errorlevel 1 (",
+        "        echo [LOI] py -3 tuner.py --restore-gfx that bai.",
+        "        goto :fail",
+        "    )",
+        "    goto :step3_restore",
         ")",
         "",
-        "echo [3/3] Khoi phuc Steam localconfig.vdf.bak...",
-        'powershell -NoProfile -ExecutionPolicy Bypass -Command "$roots=@((Join-Path ${env:ProgramFiles(x86)} \'Steam\\userdata\'),(Join-Path $env:ProgramFiles \'Steam\\userdata\')); foreach($r in $roots){ if(Test-Path $r){ Get-ChildItem -Path $r -Filter \'localconfig.vdf.bak\' -Recurse | ForEach-Object { $o=$_.FullName.Substring(0,$_.FullName.Length-4); Copy-Item $_.FullName $o -Force; Write-Host \"[OK] Da khoi phuc $o\" } } }"',
+        ":restore_netcafe",
+        "echo [INFO] May khong co Python - Khoi phuc LocalLow bang PowerShell...",
+        f'powershell -NoProfile -ExecutionPolicy Bypass -Command "{ps_restore_locallow}"',
+        "if errorlevel 1 (",
+        "    echo [LOI] Khoi phuc LocalLow bang PowerShell that bai.",
+        "    goto :fail",
+        ")",
         "",
+        ":step3_restore",
+        "echo [3/3] Khoi phuc Steam localconfig.vdf.bak...",
+        f'powershell -NoProfile -ExecutionPolicy Bypass -Command "{ps_restore_steam}"',
+        "",
+        "echo.",
         "echo [HOAN TAT] Da khoi phuc cai dat mac dinh.",
         "echo.",
         "pause",
         "exit /b 0",
         "",
         ":fail",
+        "echo.",
         "echo [THAT BAI] Khoi phuc gap loi.",
         "echo.",
         "pause",
         "exit /b 1",
     ]
 
-    toi_uu_path = base_dir / "Toi_Uu_Toan_Dien_1_Cham.bat"
-    khoi_phuc_path = base_dir / "Khoi_Phuc_Mac_Dinh.bat"
-    with open(toi_uu_path, "w", encoding="utf-8", newline="\r\n") as f:
-        f.write("\n".join(toi_uu_lines) + "\n")
-    with open(khoi_phuc_path, "w", encoding="utf-8", newline="\r\n") as f:
-        f.write("\n".join(khoi_phuc_lines) + "\n")
-    print(f"[BAT] Generated CRLF UTF-8 (no BOM): {toi_uu_path.name}, {khoi_phuc_path.name}")
+    for target_name, lines in (
+        ("Toi_Uu_Toan_Dien_1_Cham.bat", toi_uu_lines),
+        ("Khoi_Phuc_Mac_Dinh.bat", khoi_phuc_lines),
+    ):
+        target_path = base_dir / target_name
+        content = "\n".join(lines) + "\n"
+        expected_bytes = content.replace("\n", "\r\n").encode("utf-8")
+        if target_path.is_file() and target_path.read_bytes() == expected_bytes:
+            print(f"[BAT] Up-to-date CRLF UTF-8 (no BOM): {target_name}")
+            continue
+        with open(target_path, "w", encoding="utf-8", newline="\r\n") as f:
+            f.write(content)
+        print(f"[BAT] Generated CRLF UTF-8 (no BOM): {target_name}")
 
 
 def build_arg_parser() -> argparse.ArgumentParser:

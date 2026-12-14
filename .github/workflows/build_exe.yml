@@ -1,0 +1,56 @@
+name: Build tuner.exe (Windows)
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Verify schema and tuned_output integrity
+        run: python tuner.py --verify
+
+      - name: Install PyInstaller
+        run: |
+          python -m pip install --upgrade pip
+          pip install pyinstaller
+
+      - name: Build standalone tuner.exe
+        run: pyinstaller --onefile --clean --name tuner tuner.py
+
+      - name: Smoke test tuner.exe
+        run: |
+          .\dist\tuner.exe --help
+          .\dist\tuner.exe --verify
+
+      - name: Upload tuner.exe build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: tuner-windows-exe
+          path: dist/tuner.exe
+
+      - name: Publish GitHub Release with tuner.exe
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view latest *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload latest dist/tuner.exe --clobber
+            gh release edit latest --target main --title "Idris Net-Cafe Standalone Binaries (latest)" --notes "Auto-built Windows tuner.exe from commit ${{ github.sha }}. Can run directly without Python installed."
+          } else {
+            gh release create latest dist/tuner.exe --target main --title "Idris Net-Cafe Standalone Binaries (latest)" --notes "Auto-built Windows tuner.exe from commit ${{ github.sha }}. Can run directly without Python installed."
+          }

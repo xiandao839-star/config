@@ -461,3 +461,11 @@ Baseline key-value dump from `config.cfg` for `[钩锁]` (absent), `[自瞄]`, `
 
 - [`tuner.py`](file:///home/antigravity/xiandao839-star/config/tuner.py) (`--auto-setup` via `_write_crlf_bat_files`) now generates `Toi_Uu_Toan_Dien_1_Cham.bat` and `Khoi_Phuc_Mac_Dinh.bat` with `encoding="utf-8"` (no BOM) and `newline="\r\n"` (Windows CRLF) for `cmd.exe` compatibility.
 - Both `.bat` scripts perform a standard `net session >nul 2>&1` UAC elevation check (`Start-Process -FilePath '%~f0' -Verb RunAs`), immediately lock the working directory with `cd /d "%~dp0"`, quote all file paths, validate `python`/`tuner.py`/`naraka_potato.nip`/`tuned_output\`/`idris_booster.exe` with `if errorlevel 1` checks, and end every success/error branch with `echo.` and `pause`.
+
+## 3-Tier No-Python Net-Cafe Launcher & `tuner.exe` Build Workflow
+
+- **3-Tier Execution Priority ([`Toi_Uu_Toan_Dien_1_Cham.bat`](file:///home/antigravity/xiandao839-star/config/Toi_Uu_Toan_Dien_1_Cham.bat), [`Khoi_Phuc_Mac_Dinh.bat`](file:///home/antigravity/xiandao839-star/config/Khoi_Phuc_Mac_Dinh.bat), [`tuner.py`](file:///home/antigravity/xiandao839-star/config/tuner.py))**:
+  1. **Tier 1 (`tuner.exe`)**: Uses standalone `"%~dp0tuner.exe"` directly if present (zero Python dependency).
+  2. **Tier 2 (System Python)**: Falls back to `python` or `py -3` with `"%~dp0tuner.py"` when available and functional (`-c "import sys"` check bypasses Windows Store alias stubs).
+  3. **Tier 3 (Net-Cafe Prebuilt `tuned_output\`)**: If neither `tuner.exe` nor Python exists, checks `"%~dp0tuned_output\"` for all 5 prebuilt files (`config.cfg`, `SkillInfos.bin`, `ComboInfos.bin`, `learned.bin`, `Style.bin`) and prints `[INFO] May khong co Python - Su dung bo 5 file cau hinh da xuat san trong tuned_output\`, continuing with PowerShell deployment, `naraka_potato.nip` import, Potato Registry optimization, and `idris_booster.exe` / Win32 PowerShell boost. Only errors when both runners and `tuned_output\` files are missing.
+- **Automated Windows Executable Build ([`.github/workflows/build_exe.yml`](file:///home/antigravity/xiandao839-star/config/.github/workflows/build_exe.yml))**: Compiles `tuner.py` into `tuner.exe` on `windows-latest` via `pyinstaller --onefile --clean --name tuner tuner.py` on `push` to `main` or `workflow_dispatch`, uploading to workflow artifacts and the `latest` GitHub Release.
