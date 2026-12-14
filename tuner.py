@@ -4851,6 +4851,217 @@ def run_boost_all(output_dir: Path) -> None:
     print(f"[Module E] Bundle {bundle_dir}: {present}/{len(req)} config files present.")
 
 
+def run_potato_fps(base_dir: Path) -> None:
+    import os
+    import shutil
+    import subprocess
+
+    print("=== Naraka Potato Graphics Optimizer (--potato-fps) ===")
+    if sys.platform != "win32":
+        print("[INFO] Non-Windows OS detected; Registry/LocalLow potato graphics skipped.")
+        return
+
+    reg_key = r"HKCU\Software\24Entertainment\Naraka"
+    backup_reg = base_dir / "gfx_backup.reg"
+    if not backup_reg.is_file():
+        res = subprocess.run(
+            ["reg", "export", reg_key, str(backup_reg), "/y"],
+            capture_output=True,
+            text=True,
+        )
+        if res.returncode == 0:
+            print(f"[BACKUP] Exported {reg_key} -> {backup_reg}")
+
+    import winreg  # type: ignore
+
+    try:
+        with winreg.CreateKey(winreg.HKEY_CURRENT_USER, r"Software\24Entertainment\Naraka") as k:
+            idx = 0
+            updates: list[tuple[str, int, int]] = []
+            while True:
+                try:
+                    name, val, vtype = winreg.EnumValue(k, idx)
+                    idx += 1
+                except OSError:
+                    break
+                low = name.lower()
+                if any(
+                    tok in low
+                    for tok in (
+                        "quality",
+                        "shadow",
+                        "antialiasing",
+                        "postprocess",
+                        "motionblur",
+                        "bloom",
+                        "ambientocclusion",
+                        "volumetric",
+                        "reflection",
+                    )
+                ):
+                    updates.append((name, winreg.REG_DWORD, 0))
+                elif "renderscale" in low or "render_scale" in low:
+                    if vtype == winreg.REG_DWORD:
+                        updates.append((name, winreg.REG_DWORD, 80))
+            for name, vtype, new_val in updates:
+                winreg.SetValueEx(k, name, 0, vtype, new_val)
+        print(f"[POTATO] Updated {len(updates)} Unity PlayerPrefs graphics keys.")
+    except OSError as exc:
+        print(f"[WARN] Could not update HKCU Unity PlayerPrefs: {exc}")
+
+    local_low = Path(os.environ.get("USERPROFILE", "")) / "AppData" / "LocalLow" / "24Entertainment" / "Naraka"
+    if local_low.is_dir():
+        for cfg_file in local_low.rglob("*.cfg"):
+            bak = cfg_file.with_suffix(cfg_file.suffix + ".bak")
+            if not bak.is_file():
+                try:
+                    shutil.copy2(cfg_file, bak)
+                except OSError:
+                    pass
+
+
+def run_restore_gfx(base_dir: Path) -> None:
+    import os
+    import shutil
+    import subprocess
+
+    print("=== Naraka Graphics Restore (--restore-gfx) ===")
+    if sys.platform != "win32":
+        print("[INFO] Non-Windows OS detected; Registry/LocalLow restore skipped.")
+        return
+
+    backup_reg = base_dir / "gfx_backup.reg"
+    if backup_reg.is_file():
+        res = subprocess.run(["reg", "import", str(backup_reg)], capture_output=True, text=True)
+        if res.returncode == 0:
+            print(f"[RESTORE] Imported {backup_reg}")
+
+    local_low = Path(os.environ.get("USERPROFILE", "")) / "AppData" / "LocalLow" / "24Entertainment" / "Naraka"
+    if local_low.is_dir():
+        for bak in local_low.rglob("*.bak"):
+            orig = bak.with_suffix("")
+            try:
+                shutil.copy2(bak, orig)
+                print(f"[RESTORE] Restored {orig}")
+            except OSError:
+                pass
+
+
+def run_auto_setup(base_dir: Path, output_dir: Path) -> None:
+    import json
+    import os
+    import re
+    import shutil
+    import subprocess
+    import urllib.request
+    import zipfile
+
+    print("=== Idris Zero-Manual Auto-Setup (--auto-setup) ===")
+    launch_opts = "-force-d3d11 -high -USEALLAVAILABLECORES"
+
+    # 1. Steam localconfig.vdf AppID 1203220 LaunchOptions injection
+    steam_candidates = [
+        Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")) / "Steam" / "userdata",
+        Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Steam" / "userdata",
+    ]
+    for userdata in steam_candidates:
+        if not userdata.is_dir():
+            continue
+        for vdf in userdata.glob("*/config/localconfig.vdf"):
+            bak = vdf.with_suffix(".vdf.bak")
+            if not bak.is_file():
+                try:
+                    shutil.copy2(vdf, bak)
+                except OSError:
+                    continue
+            try:
+                text = vdf.read_text(encoding="utf-8", errors="ignore")
+                pattern = re.compile(r'("1203220"\s*\{[^}]*?"LaunchOptions"\s*")([^"]*)(")', re.DOTALL)
+                if pattern.search(text):
+                    new_text = pattern.sub(rf'\g<1>{launch_opts}\g<3>', text, count=1)
+                else:
+                    app_pat = re.compile(r'("1203220"\s*\{)', re.DOTALL)
+                    new_text = app_pat.sub(rf'\1\n\t\t\t\t\t\t"LaunchOptions"\t\t"{launch_opts}"', text, count=1)
+                if new_text != text:
+                    vdf.write_text(new_text, encoding="utf-8")
+                    print(f"[STEAM] Injected launch options into {vdf}")
+            except OSError:
+                pass
+
+    # 2. NVIDIA Profile Inspector silent import
+    nip_path = base_dir / "naraka_potato.nip"
+    if sys.platform == "win32" and nip_path.is_file():
+        npi_exe: Path | None = None
+        search_roots = [
+            base_dir / "tools",
+            base_dir,
+            Path(os.environ.get("USERPROFILE", "")) / "Desktop",
+            Path(os.environ.get("USERPROFILE", "")) / "Downloads",
+        ]
+        for root in search_roots:
+            if root.is_dir():
+                found = list(root.rglob("nvidiaProfileInspector.exe"))
+                if found:
+                    npi_exe = found[0]
+                    break
+        if npi_exe is None:
+            npi_dir = base_dir / "tools" / "npi"
+            npi_dir.mkdir(parents=True, exist_ok=True)
+            zip_path = npi_dir / "npi.zip"
+            try:
+                req = urllib.request.Request(
+                    "https://api.github.com/repos/Orbmu2k/nvidiaProfileInspector/releases/latest",
+                    headers={"User-Agent": "idris-auto-setup"},
+                )
+                with urllib.request.urlopen(req, timeout=15) as resp:
+                    rel = json.loads(resp.read().decode("utf-8"))
+                dl_url = next(
+                    (a["browser_download_url"] for a in rel.get("assets", []) if a["name"].lower().endswith(".zip")),
+                    None,
+                )
+                if dl_url:
+                    urllib.request.urlretrieve(dl_url, zip_path)
+                    with zipfile.ZipFile(zip_path, "r") as zf:
+                        zf.extractall(npi_dir)
+                    found = list(npi_dir.rglob("nvidiaProfileInspector.exe"))
+                    if found:
+                        npi_exe = found[0]
+            except Exception:
+                print("[NPI] Offline or GitHub API unavailable; skipping NVIDIA profile import.")
+        if npi_exe and npi_exe.is_file():
+            subprocess.run([str(npi_exe), "-silentImport", str(nip_path)], capture_output=True)
+            print(f"[NPI] Silently imported {nip_path.name} via {npi_exe}")
+
+    # 3. Auto-deploy tuned_output/ into any detected EXTREME0.6 folder (depth <= 2)
+    req_files = ("config.cfg", "SkillInfos.bin", "ComboInfos.bin", "learned.bin", "Style.bin")
+    if output_dir.is_dir() and all((output_dir / f).is_file() for f in req_files):
+        scan_roots = [
+            base_dir.parent,
+            Path(os.environ.get("USERPROFILE", "")) / "Desktop",
+            Path(os.environ.get("USERPROFILE", "")) / "Downloads",
+        ]
+        out_resolved = output_dir.resolve()
+        in_resolved = base_dir.resolve()
+        for root in scan_roots:
+            if not root.is_dir():
+                continue
+            for candidate in [root, *root.glob("*"), *root.glob("*/*")]:
+                if not candidate.is_dir():
+                    continue
+                res = candidate.resolve()
+                if res in (out_resolved, in_resolved):
+                    continue
+                if (candidate / "SkillInfos.bin").is_file() and (candidate / "learned.bin").is_file():
+                    bak_dir = candidate / "backup_old_config"
+                    bak_dir.mkdir(exist_ok=True)
+                    for fname in req_files:
+                        dst = candidate / fname
+                        if dst.is_file() and not (bak_dir / fname).is_file():
+                            shutil.copy2(dst, bak_dir / fname)
+                        shutil.copy2(output_dir / fname, dst)
+                    print(f"[DEPLOY] Deployed 5-file tuned_output/ -> {candidate} (backup in backup_old_config/)")
+
+
 def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=(
@@ -4988,6 +5199,21 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Run Win32 cache/temp cleanup, DNS flush, 1.0ms timer resolution, and bundle check",
     )
     parser.add_argument(
+        "--potato-fps",
+        action="store_true",
+        help="Back up HKCU\\Software\\24Entertainment\\Naraka to gfx_backup.reg and apply Unity Potato Graphics",
+    )
+    parser.add_argument(
+        "--restore-gfx",
+        action="store_true",
+        help="Restore gfx_backup.reg and any LocalLow\\24Entertainment\\Naraka .bak files",
+    )
+    parser.add_argument(
+        "--auto-setup",
+        action="store_true",
+        help="Inject Steam 1203220 launch options, silently import naraka_potato.nip, and deploy tuned_output/",
+    )
+    parser.add_argument(
         "--verify",
         action="store_true",
         help="Verify lossless round-trip serialization and validate tuned_output/ structural integrity",
@@ -4999,8 +5225,16 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_arg_parser()
     args = parser.parse_args(argv)
 
-    if args.boost_all:
-        run_boost_all(output_dir=args.output_dir)
+    if args.restore_gfx:
+        run_restore_gfx(base_dir=args.input_dir)
+        return 0
+    if args.potato_fps or args.auto_setup or args.boost_all:
+        if args.potato_fps:
+            run_potato_fps(base_dir=args.input_dir)
+        if args.auto_setup:
+            run_auto_setup(base_dir=args.input_dir, output_dir=args.output_dir)
+        if args.boost_all:
+            run_boost_all(output_dir=args.output_dir)
         return 0
 
     explicit_scales = args.delay_scale is not None or args.range_mult is not None
