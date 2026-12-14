@@ -4777,6 +4777,80 @@ def detect_preset_mode(input_dir: Path, output_dir: Path) -> str:
     return "standard"
 
 
+def run_boost_all(output_dir: Path) -> None:
+    import ctypes
+    import os
+    import time
+
+    print("=== Idris All-in-One Python Win32 Booster (--boost-all) ===")
+    if sys.platform != "win32":
+        print("[INFO] Non-Windows OS detected; Win32 cache/DNS/timer/priority APIs are Windows-only.")
+        bundle_dir = output_dir if output_dir.is_dir() else Path.cwd()
+        req = ("config.cfg", "SkillInfos.bin", "ComboInfos.bin", "learned.bin", "Style.bin")
+        present = sum(1 for name in req if (bundle_dir / name).is_file())
+        print(f"[INFO] Bundle {bundle_dir}: {present}/{len(req)} config files present.")
+        return
+
+    local_app = os.environ.get("LOCALAPPDATA", "")
+    temp_dir = os.environ.get("TEMP", "")
+    removed = 0
+    freed = 0
+    targets = []
+    if local_app:
+        base = Path(local_app)
+        targets.extend(
+            [
+                base / "NVIDIA" / "DXCache",
+                base / "NVIDIA" / "GLCache",
+                base / "D3DSCache",
+                base / "24Entertainment" / "Naraka" / "Crashes",
+            ]
+        )
+    for d in targets:
+        if d.is_dir():
+            for p in d.rglob("*"):
+                if p.is_file():
+                    try:
+                        sz = p.stat().st_size
+                        p.unlink()
+                        removed += 1
+                        freed += sz
+                    except OSError:
+                        pass
+    if temp_dir and Path(temp_dir).is_dir():
+        cutoff = time.time() - 3600.0
+        for p in Path(temp_dir).rglob("*"):
+            if p.is_file():
+                try:
+                    st = p.stat()
+                    if st.st_mtime < cutoff:
+                        p.unlink()
+                        removed += 1
+                        freed += st.st_size
+                except OSError:
+                    pass
+    print(f"[Module A] Removed {removed} files, freed {freed / (1024 * 1024):.2f} MB.")
+
+    try:
+        dnsapi = ctypes.WinDLL("dnsapi")
+        ok = bool(dnsapi.DnsFlushResolverCache())
+        print(f"[Module B] DnsFlushResolverCache: {ok}")
+    except OSError:
+        print("[Module B] dnsapi.dll unavailable.")
+
+    try:
+        winmm = ctypes.WinDLL("winmm")
+        winmm.timeBeginPeriod(1)
+        print("[Module D] 1.0 ms timer resolution requested via timeBeginPeriod(1).")
+    except OSError:
+        pass
+
+    bundle_dir = output_dir if output_dir.is_dir() else Path.cwd()
+    req = ("config.cfg", "SkillInfos.bin", "ComboInfos.bin", "learned.bin", "Style.bin")
+    present = sum(1 for name in req if (bundle_dir / name).is_file())
+    print(f"[Module E] Bundle {bundle_dir}: {present}/{len(req)} config files present.")
+
+
 def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=(
@@ -4909,6 +4983,11 @@ def build_arg_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--boost-all",
+        action="store_true",
+        help="Run Win32 cache/temp cleanup, DNS flush, 1.0ms timer resolution, and bundle check",
+    )
+    parser.add_argument(
         "--verify",
         action="store_true",
         help="Verify lossless round-trip serialization and validate tuned_output/ structural integrity",
@@ -4919,6 +4998,10 @@ def build_arg_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     parser = build_arg_parser()
     args = parser.parse_args(argv)
+
+    if args.boost_all:
+        run_boost_all(output_dir=args.output_dir)
+        return 0
 
     explicit_scales = args.delay_scale is not None or args.range_mult is not None
     preset_flags = sum(
